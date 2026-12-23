@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later
+ * Test driver: the real web server with a stand-in session and platforms. */
+#include "../src/session.h"
+#include "../src/web.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static live_status now;
+int session_start(platform p, const settings *s, account_changed changed, void *arg) {
+  if (now.state != IDLE && now.state != FAILED) return -1;
+  now = (live_status){.state = LIVE, .where = p, .live_seconds = 61, .dropped = 7};
+  printf("start %s %d %d\n", platform_names[p], s->height, s->accounts[p].kbps); fflush(stdout);
+  account a = s->accounts[p];
+  if (*a.access) { strcpy(a.refresh, "refresh-SECRET-2"); changed(p, &a, arg); }
+  return 0;
+}
+void session_stop(void) { now = (live_status){.state = FAILED, .message = "It \"broke\""}; }
+void session_status(live_status *out) { *out = now; }
+
+int login_available(platform p, const app_ids *app) { return p != KICK && *app->id && (p == TWITCH || *app->secret); }
+int login_start(platform p, const app_ids *app, login *l) {
+  printf("login with %zu %zu\n", strlen(app->id), strlen(app->secret)); fflush(stdout);
+  if (p == YOUTUBE) return -1;
+  *l = (login){.device = "device-SECRET", .user_code = "WXYZ-1234", .url = "https://www.twitch.tv/activate", .interval = 1, .expires_in = 60};
+  return 0;
+}
+int login_poll(platform p, const app_ids *app, login *l, account *a) {
+  (void)p; (void)app; (void)l;
+  static int n;
+  if (n++ < 1) return LOGIN_WAIT;
+  strcpy(a->access, "access-SECRET"); strcpy(a->refresh, "refresh-SECRET"); strcpy(a->name, "Sam <b>");
+  return LOGIN_DONE;
+}
+int account_revoke(platform p, const app_ids *app, const account *a) { printf("revoke %s %s\n", platform_names[p], *a->refresh && *app->id ? "ok" : "empty"); fflush(stdout); return 0; }
+
+int main(int argc, char **argv) {
+  (void)argc;
+  if (web_start(atoi(argv[1]), argv[2])) { puts("busy"); return 3; }
+  puts("ready"); fflush(stdout);
+  for (;;) pause();
+}

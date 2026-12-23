@@ -1,0 +1,102 @@
+# GoLive
+
+Stream PS5 gameplay to Twitch, YouTube or Kick without a PC or capture card. Send one `.elf` to a jailbroken PS5, open GoLive from the home screen, connect an account and go live.
+
+> **Early build.** It has started, added its tile and streamed gameplay on one PS5. Other firmware versions, switching games while live, long streams and account login haven't been confirmed on a console yet.
+
+## You need
+
+- A jailbroken PS5 with an ELF loader that stays running on port 9021. GoLive uses it again each time it starts capture.
+- An account that is allowed to stream. YouTube can take 24 hours to turn on live streaming for a channel.
+
+## Install
+
+Send `golive.elf` to the console:
+
+```bash
+python3 tools/deploy.py <PS5 address> 9021 golive.elf
+```
+
+GoLive opens its page in the PS5's browser, with the steps to follow, and adds a tile to the home screen. After a restart the tile stays, but send the `.elf` again before opening it.
+
+## Connect an account
+
+| | Scan QR | Enter key |
+|---|---|---|
+| Twitch | Account login, or a phone page for the key | Stream key |
+| YouTube | Account login, or a phone page for the key | Stream key |
+| Kick | Phone page for the server URL and key | Server URL and stream key |
+
+Account login needs an app ID that you register yourself, once (see [Turn on account login](#turn-on-account-login)). Kick has no login made for TVs, so its QR code opens a page on your phone where you paste the key. That page comes from the PS5 itself, works once, and ends after 10 minutes. The key isn't encrypted on its way across your home network, so use a Wi-Fi network you trust.
+
+Then choose **Go live**. GoLive keeps running in the background. If no game is open, it waits and starts streaming when you open one. If a game is already open, go back to it within about 45 seconds.
+
+If you close the game, GoLive ends the stream after about 2 minutes without a picture and starts a new one when the next game opens. Choose **Stop** to end this.
+
+Broadcasts made through YouTube account login are unlisted unless you change it. With a pasted YouTube key, set the visibility in YouTube Studio.
+
+## Turn on account login
+
+Stream keys work without this. To connect by scanning a QR code instead, register your own free app, then choose **Twitch QR login: Set up** or **YouTube QR login: Set up** in GoLive. You can type the details on the PS5 or paste them on your phone.
+
+**Twitch**
+1. In the [Twitch developer console](https://dev.twitch.tv/console/apps), register an application. The redirect URL isn't used; `http://localhost` is fine.
+2. Choose the client type **Public**, so no secret is needed.
+3. Enter the client ID in GoLive.
+
+**YouTube**
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable **YouTube Data API v3**.
+2. Set up the OAuth consent screen with the scope `https://www.googleapis.com/auth/youtube`, and add yourself as a test user.
+3. Create an OAuth client ID of the type **TVs and Limited Input devices**.
+4. Enter the client ID and client secret in GoLive.
+
+While your Google app is in testing, logins end after 7 days and you connect again.
+
+## Good to know
+
+- One platform at a time, in 720p60 or 1080p60. No microphone, camera, overlays or chat.
+- Highest bitrates: Twitch 6000 kbps, Kick 8000, YouTube 17000.
+- Starting or closing a game can stop the PS5's capture. GoLive restarts it, and viewers should see a pause of about 10 seconds.
+- If the internet drops while you are live, GoLive keeps trying for 5 minutes.
+- The PS5 blocks capture of some scenes and apps.
+- Capture settings are included for many firmware versions from 3.20 to 14.23. Older ones are the least certain. An unknown version gets a clear message instead of a stream.
+
+## Privacy
+
+- GoLive never reads the MAC address, serial number or other console IDs.
+- It looks at the firmware version in memory, only to choose the capture settings. It doesn't save, log, show or send it.
+- It checks whether the open app is a game or one of the PS5's own apps, only to know when to start. It doesn't save, log, show or send which one.
+- It connects only to the platform you choose. There is no GoLive server, and no analytics.
+- Only the PS5 itself can use the app page. A phone can open only the one-time key page.
+- Every connection to a platform is encrypted, and its certificate is checked.
+- The `.elf` holds no accounts, keys or app IDs. Everyone enters their own.
+- Stream keys, logins and app IDs are saved in `/data/golive/` on the console. They're encrypted (AES-256-GCM) with a random key made on your console the first time it saves something, and kept in `/data/golive.key`. A copy of the `golive` folder can't be read without that key. Other homebrew running on the same console can read both files, so this doesn't protect you from software you don't trust. **Disconnect** deletes that platform's key or login. **Remove app ID**, under its QR login setting, deletes the app ID.
+
+## Build
+
+On an Apple silicon Mac with Homebrew:
+
+```bash
+brew install llvm lld ffmpeg
+```
+
+```bash
+make -j6 test
+```
+
+```bash
+make
+```
+
+The first build downloads the PS5 SDK, mbedTLS and a certificate list, and checks each against a known checksum. ffmpeg is used only by the tests.
+
+## Credits and licence
+
+GPL-3.0-or-later; see `LICENSE`.
+
+- Capture, sound and H.264 packaging adapted from [ps5-web-stream](https://github.com/heydemoura/ps5-web-stream) by heydemoura (GPL-3.0).
+- Capture settings for each firmware from [PBS-Payload](https://github.com/seregonwar/PBS-Payload) by seregonwar (GPL-3.0).
+- Tile installation follows the [Homebrew Launcher](https://github.com/ps5-payload-dev/websrv), built with the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk), both by John Törnblom and contributors (GPL-3.0-or-later).
+- [mbedTLS](https://github.com/Mbed-TLS/mbedtls) (Apache-2.0 or GPL-2.0-or-later), [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) by Project Nayuki (MIT) and Mozilla's certificate list from [curl](https://curl.se/docs/caextract.html) (MPL-2.0).
+
+Not connected with Sony, Twitch, YouTube or Kick.

@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GoLive</title>
+<style>
+  :root { color-scheme: dark; --bg: #0e1218; --row: #19202b; --line: #344052; --text: #f3f5f9; --soft: #b6c0d0; --go: #ffb547; --live: #ff5d55; }
+  * { box-sizing: border-box; }
+  html { font-size: 26px; }
+  body { margin: 0; min-height: 100vh; padding: 54px 96px; background: var(--bg); color: var(--text);
+         font: 1rem/1.4 system-ui, "Helvetica Neue", Arial, sans-serif; }
+  header { display: flex; align-items: baseline; margin-bottom: 30px; min-height: 66px; }
+  h1 { margin: 0 36px 0 0; font-size: 48px; line-height: 1.2; letter-spacing: -1px; }
+  h2 { margin: 36px 0 14px; font-size: 30px; }
+  #state { flex: 1; margin: 0; font-size: 30px; color: var(--soft); }
+  #state.live { color: var(--text); font-weight: 600; }
+  #state.live::before { content: ""; display: inline-block; width: 20px; height: 20px; margin-right: 14px; border-radius: 50%; background: var(--live); }
+  #state.failed { color: #ffb4a8; }
+  .row > .rate { margin-left: 18px; }
+  .row { display: flex; align-items: center; min-height: 124px; padding: 20px 30px; margin-bottom: 14px; background: var(--row); border-radius: 14px; }
+  .row.on { box-shadow: inset 0 0 0 3px var(--live); }
+  .who { flex: 1; min-width: 0; }
+  .who strong { display: block; font-size: 32px; line-height: 1.3; }
+  .who span { display: block; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  button { min-height: 68px; padding: 0 28px; font: inherit; font-weight: 600; color: var(--text); background: transparent;
+           border: 2px solid #68758c; border-radius: 10px; cursor: pointer; }
+  button.go { color: #14100a; background: var(--go); border-color: var(--go); }
+  button.stop { color: #1c0504; background: #ff8a83; border-color: #ff8a83; }
+  button:focus { outline: 5px solid #fff; outline-offset: 4px; }
+  button[aria-disabled=true] { color: #98a3b5; background: transparent; border-color: var(--line); }
+  .rate { display: flex; align-items: center; }
+  .rate button { min-width: 68px; padding: 0; font-size: 34px; line-height: 1; }
+  .rate span { min-width: 192px; text-align: center; }
+  .actions { display: flex; width: 408px; }
+  .actions button { flex: 1 1 auto; margin-left: 18px; padding: 0 16px; }
+  #steps ol { margin: 0; padding-left: 36px; color: var(--soft); }
+  #settings { display: flex; flex-wrap: wrap; }
+  #settings button { margin: 0 18px 18px 0; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: center; background: rgba(6, 8, 12, .86); }
+  #box { width: 1240px; max-width: 92vw; max-height: 94vh; overflow: auto; padding: 48px 54px; background: var(--row); border-radius: 18px; }
+  #box h2 { margin: 0 0 20px; font-size: 38px; line-height: 1.25; }
+  #scan { display: flex; align-items: center; }
+  #qr { flex: none; margin-right: 48px; width: 440px; height: 440px; border-radius: 10px; background: #fff; }
+  #code { font: 700 64px/1.3 ui-monospace, Menlo, monospace; letter-spacing: 4px; }
+  label { display: block; margin: 18px 0 8px; font-weight: 600; }
+  input { width: 100%; height: 72px; padding: 0 20px; font: inherit; color: inherit; background: var(--bg); border: 2px solid #68758c; border-radius: 10px; }
+  input:focus { outline: 5px solid #fff; outline-offset: 2px; }
+  .buttons { display: flex; margin-top: 32px; }
+  .buttons button { margin-right: 18px; }
+  .problem { color: #ffb4a8; }
+  .problem:empty { display: none; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header><h1>GoLive</h1><p id="state" role="status">Starting…</p></header>
+  <main>
+    <div id="rows"></div>
+    <section id="steps">
+      <h2>How to stream</h2>
+      <ol>
+        <li>Connect Twitch, YouTube or Kick: scan the QR code, or enter your stream key.</li>
+        <li>Choose Go live, then open a game or go straight back to the one you’re playing.</li>
+        <li>GoLive keeps running behind your game. It starts streaming when a game is open, and follows you to the next one.</li>
+        <li>To end the stream, open GoLive again and choose Stop.</li>
+      </ol>
+    </section>
+    <h2>Stream settings</h2>
+    <div id="settings">
+      <button id="height"></button>
+      <button id="privacy"></button>
+      <button id="kids"></button>
+      <button id="apptwitch"></button>
+      <button id="appyoutube"></button>
+    </div>
+  </main>
+</div>
+<div id="panel" role="dialog" aria-modal="true" aria-labelledby="title" hidden>
+  <div id="box">
+    <h2 id="title"></h2>
+    <div id="scan">
+      <img id="qr" alt="QR code to scan with your phone">
+      <div><p id="how"></p><p id="code"></p></div>
+    </div>
+    <p id="help"></p>
+    <form id="typed" autocomplete="off">
+      <div id="urlpart"><label id="urlname" for="url">Server URL</label><input id="url" type="text" spellcheck="false" placeholder="rtmps://…"></div>
+      <div id="keypart"><label id="keyname" for="key">Stream key</label><input id="key" type="password" spellcheck="false"></div>
+    </form>
+    <p id="problem" class="problem" role="alert"></p>
+    <div class="buttons">
+      <button id="save" class="go">Save</button>
+      <button id="phone">Use my phone instead</button>
+      <button id="remove">Remove app ID</button>
+      <button id="again" class="go">Get a new code</button>
+      <button id="close">Cancel</button>
+    </div>
+  </div>
+</div>
+<script>
+'use strict';
+const names = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick' };
+const where = {
+  twitch: 'In Twitch, open Creator Dashboard, Settings, then Stream.',
+  youtube: 'In YouTube Studio, choose Create, then Go live.',
+  kick: 'In Kick, open Creator Dashboard, Settings, then Stream URL and Key.'
+};
+const $ = id => document.getElementById(id);
+let s = null, panel = null, back = null, offline = false, note = '';
+
+function make(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+const rows = {};
+Object.keys(names).forEach(p => {
+  const r = rows[p] = { row: make('section', '', 'row') };
+  r.row.setAttribute('aria-label', names[p]);
+  const who = make('div', '', 'who');
+  who.append(make('strong', names[p]), r.about = make('span'));
+  const rate = make('div', '', 'rate');
+  rate.append(r.less = make('button', '−'), r.kbps = make('span'), r.more = make('button', '+'));
+  r.less.setAttribute('aria-label', names[p] + ': lower bitrate');
+  r.more.setAttribute('aria-label', names[p] + ': higher bitrate');
+  r.go = make('button', 'Go live', 'go');
+  r.stop = make('button', 'Stop', 'stop');
+  r.scan = make('button', 'Scan QR');
+  r.type = make('button', 'Enter key');
+  r.off = make('button', 'Disconnect');
+  const actions = make('div', '', 'actions');
+  actions.append(r.go, r.stop, r.scan, r.type, r.off);
+  r.row.append(who, rate, actions);
+  $('rows').append(r.row);
+  press(r.less, () => bitrate(p, -500));
+  press(r.more, () => bitrate(p, 500));
+  press(r.go, () => send('live', { platform: p }));
+  press(r.stop, () => send('stop'));
+  press(r.scan, () => scan(p, s.accounts[p].login ? 'account' : 'phone', r.scan));
+  press(r.type, () => open({ platform: p, mode: 'type' }, r.type));
+  press(r.off, () => send('disconnect', { platform: p }));
+});
+
+function press(button, act) {
+  button.type = 'button';
+  button.addEventListener('click', () => { if (button.getAttribute('aria-disabled') !== 'true') act(); });
+}
+function able(button, yes) { button.setAttribute('aria-disabled', yes ? 'false' : 'true'); }
+
+async function send(what, form) {
+  let problem = '';
+  try {
+    const r = await fetch('/api/' + what, { method: 'POST', headers: { 'X-GoLive': '1' }, body: new URLSearchParams(form || {}) });
+    if (!r.ok) problem = await r.text();
+  } catch (e) { problem = 'GoLive isn’t answering. Send the payload again.'; }
+  if (panel) $('problem').textContent = problem; else note = problem;
+  await refresh();
+  return !problem;
+}
+function bitrate(p, step) {
+  const a = s.accounts[p];
+  const v = Math.max(1000, Math.min(a.max, a.kbps + step));
+  if (v !== a.kbps) send('settings', { [p]: v });
+}
+press($('height'), () => send('settings', { height: s.height === 1080 ? 720 : 1080 }));
+press($('privacy'), () => send('settings', { privacy: (s.privacy + 1) % 3 }));
+press($('kids'), () => send('settings', { kids: s.kids ? 0 : 1 }));
+
+/* Modes: 'type' and 'apptype' are typed here; 'phone', 'app' and 'account' show a QR code. */
+function typed(p) { return p.mode === 'type' || p.mode === 'apptype'; }
+function open(p, from) {
+  if (from) back = from;
+  panel = p;
+  $('problem').textContent = '';
+  $('url').value = $('key').value = '';
+  $('panel').hidden = false;
+  draw();
+  (!typed(p) ? $('close') : p.mode === 'apptype' || p.platform === 'kick' ? $('url') : $('key')).focus();
+}
+async function scan(p, way, from) {
+  open({ platform: p, mode: way }, from);
+  if (await send('login', { platform: p, way })) draw();
+}
+function close() {
+  if (!panel) return;
+  const waiting = !typed(panel);
+  panel = null;
+  $('panel').hidden = true;
+  $('key').value = '';
+  if (waiting) send('login/cancel');
+  if (back) back.focus();
+  settle();
+}
+async function save() {
+  if (panel.mode === 'apptype') {
+    if (await send('app', { platform: panel.platform, id: $('url').value, secret: $('key').value })) close();
+    return;
+  }
+  const f = { platform: panel.platform, key: $('key').value };
+  if (panel.platform === 'kick') f.url = $('url').value;
+  if (await send('key', f)) close();
+}
+press($('save'), save);
+press($('close'), close);
+press($('phone'), () => scan(panel.platform, panel.mode === 'apptype' ? 'app' : 'phone'));
+press($('remove'), async () => { if (await send('app/remove', { platform: panel.platform })) close(); });
+['twitch', 'youtube'].forEach(p => press($('app' + p), () => open({ platform: p, mode: 'apptype' }, $('app' + p))));
+press($('again'), () => scan(panel.platform, panel.mode));
+$('typed').addEventListener('submit', e => { e.preventDefault(); save(); });
+
+function time(n) {
+  const two = v => String(v).padStart(2, '0');
+  return Math.floor(n / 3600) + ':' + two(Math.floor(n / 60) % 60) + ':' + two(n % 60);
+}
+function sentence() {
+  const at = names[s.platform];
+  switch (s.state) {
+    case 'waiting': return 'Waiting for a game. The stream to ' + at + ' starts when one is open.';
+    case 'starting': return 'Getting ready to go live on ' + at + '…';
+    case 'live': return 'Live on ' + at + '  ' + time(s.seconds) + (s.dropped ? '  ·  ' + s.dropped + ' frames dropped: try a lower bitrate' : '');
+    case 'capture': return 'Live on ' + at + '. Waiting for the game picture…';
+    case 'reconnecting': return 'Lost the connection to ' + at + '. Trying again…';
+    case 'stopping': return 'Stopping…';
+    case 'failed': return s.message;
+  }
+  return Object.keys(names).some(p => s.accounts[p].kind) ? 'Ready' : 'Connect an account to start';
+}
+function draw() {
+  if (!s) return;
+  const busy = s.state !== 'idle' && s.state !== 'failed';
+  $('state').textContent = offline ? 'GoLive isn’t running. Send the payload again.' : note || sentence();
+  $('state').className = offline || note ? 'failed' : s.state === 'capture' ? 'live' : s.state;
+  Object.keys(names).forEach(p => {
+    const a = s.accounts[p], r = rows[p], on = busy && s.platform === p;
+    r.row.className = on ? 'row on' : 'row';
+    r.about.textContent = a.kind === 'account' ? 'Connected as ' + (a.name || 'your account') : a.kind ? 'Stream key saved' : 'Not connected';
+    r.kbps.textContent = a.kbps + ' kbps';
+    able(r.less, a.kbps > 1000 && !on);
+    able(r.more, a.kbps < a.max && !on);
+    r.go.hidden = !a.kind || on;
+    able(r.go, !busy);
+    r.stop.hidden = !on;
+    able(r.stop, s.state !== 'stopping');
+    r.scan.hidden = r.type.hidden = !!a.kind;
+    r.off.hidden = !a.kind || on;
+  });
+  $('height').textContent = 'Quality: ' + s.height + 'p60';
+  $('privacy').textContent = 'YouTube viewers: ' + ['Unlisted', 'Public', 'Private'][s.privacy];
+  $('kids').textContent = 'YouTube made for kids: ' + (s.kids ? 'Yes' : 'No');
+  $('privacy').hidden = $('kids').hidden = s.accounts.youtube.kind !== 'account';
+  able($('height'), !busy); able($('privacy'), !busy); able($('kids'), !busy);
+  ['twitch', 'youtube'].forEach(p => {
+    $('app' + p).textContent = names[p] + ' QR login: ' + (s.accounts[p].login ? 'Ready' : 'Set up');
+    able($('app' + p), !busy);
+  });
+  if (panel) drawPanel();
+  settle();
+}
+function drawPanel() {
+  const l = s.login, name = names[panel.platform], typing = typed(panel), app = panel.mode === 'apptype' || panel.mode === 'app';
+  const mine = l.platform === panel.platform && l.kind === panel.mode;
+  if (!typing && mine && l.state === 'done') { close(); return; }
+  const waiting = mine && l.state === 'waiting', over = mine && l.state !== 'waiting' && l.state !== 'none';
+  $('title').textContent = app ? 'Set up ' + name + ' QR login' : typing ? 'Enter your ' + name + ' stream key' : 'Connect ' + name;
+  $('typed').hidden = $('save').hidden = $('phone').hidden = !typing;
+  $('help').hidden = panel.mode !== 'apptype';
+  $('help').textContent = 'To connect your account instead of using a stream key, enter the details of an app you register with ' + (panel.platform === 'twitch' ? 'Twitch' : 'Google') + '. It’s free. Choose “Use my phone instead” to see the steps. They’re encrypted when saved on this PS5.';
+  $('remove').hidden = panel.mode !== 'apptype' || !s.accounts[panel.platform].login;
+  $('urlpart').hidden = !app && panel.platform !== 'kick';
+  $('keypart').hidden = app && panel.platform === 'twitch';
+  $('urlname').textContent = app ? 'Client ID' : 'Server URL';
+  $('url').placeholder = app ? '' : 'rtmps://…';
+  $('keyname').textContent = app ? 'Client secret' : 'Stream key';
+  $('scan').hidden = typing || over;
+  $('again').hidden = typing || !over;
+  $('qr').hidden = !(waiting && l.url);
+  if (waiting && l.url && panel.shown !== l.url) { panel.shown = l.url; $('qr').src = '/qr.svg?' + Date.now(); }
+  $('code').textContent = waiting ? l.code : '';
+  $('how').textContent = !waiting || !l.url ? 'Getting a code…'
+    : app ? 'Scan this with a phone on the same Wi-Fi. The page that opens has the steps, and a place to paste your app’s details.'
+    : panel.mode === 'phone' ? 'Scan this with a phone on the same Wi-Fi, then paste your stream key there. ' + where[panel.platform]
+    : 'Scan this with your phone, or open ' + l.url.replace('https://', '').split('?')[0] + ', and check that it shows this code:';
+  if (typing && !$('problem').textContent) $('how').textContent = '';
+  if (over) $('problem').textContent = l.state === 'expired' ? 'That code expired.' : l.state === 'denied' ? name + ' says the request was declined.' : name + ' couldn’t be reached. Check the internet connection.';
+}
+
+/* Controller: arrows move the focus, Enter presses, Escape closes. */
+function choices() {
+  return Array.from((panel ? $('panel') : $('app')).querySelectorAll('button,input')).filter(e => e.offsetParent !== null);
+}
+function settle() {
+  const list = choices();
+  if (list.length && list.indexOf(document.activeElement) < 0) (list.find(e => e.className === 'go' || e.className === 'stop') || list[0]).focus();
+}
+function move(dx, dy) {
+  const from = document.activeElement.getBoundingClientRect(), x = from.left + from.width / 2, y = from.top + from.height / 2;
+  let best = null, least = Infinity;
+  choices().forEach(e => {
+    if (e === document.activeElement) return;
+    const r = e.getBoundingClientRect(), ex = r.left + r.width / 2 - x, ey = r.top + r.height / 2 - y;
+    const along = dx ? ex * dx : ey * dy, side = Math.abs(dx ? ey : ex);
+    if (along < 8 || (dx && side > 40)) return;
+    const cost = dx ? along + side * 4 : along * 4 + side;
+    if (cost < least) { least = cost; best = e; }
+  });
+  if (best) { best.focus(); best.scrollIntoView({ block: 'nearest' }); }
+}
+document.addEventListener('keydown', e => {
+  const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+  if (e.key === 'Escape') { close(); return; }
+  if (e.key === 'Tab' && panel) {
+    const list = choices(), i = list.indexOf(document.activeElement);
+    list[(i + (e.shiftKey ? list.length - 1 : 1)) % list.length].focus();
+    e.preventDefault();
+    return;
+  }
+  if (!step || (step[0] && document.activeElement.tagName === 'INPUT' && document.activeElement.value)) return;
+  e.preventDefault();
+  move(step[0], step[1]);
+});
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/status');
+    s = await r.json();
+    offline = false;
+  } catch (e) { offline = true; }
+  if (!s) { $('state').textContent = 'GoLive isn’t running. Send the payload again.'; return; }
+  draw();
+}
+document.addEventListener('click', () => { note = ''; }, true);
+(async function loop() { await refresh(); setTimeout(loop, 1000); })();
+</script>
+</body>
+</html>
