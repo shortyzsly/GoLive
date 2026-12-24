@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="GoLive for PS5 banner" width="100%">
+  <img src="banner.png" alt="GoLive for PS5 banner" width="100%">
 </p>
 
 # GoLive for PS5
