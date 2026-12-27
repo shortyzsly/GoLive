@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * A pretend PS5 interface: just enough of its Mono runtime and widgets for the
  * real renderer. Writes what is on the screen to $FAKE_DIR/screen.json.
- * FAKE is a list of words: noinplace, inplacethrows, decodethrows, nomic, micfails, muted. */
+ * FAKE is a list of words: noremove (widgets can only be hidden), noinplace, inplacethrows, decodethrows, nomic, micfails, muted. */
 #include "../shellui/renderer.hpp"
 #include "../wire.h"
 #include <atomic>
@@ -34,7 +34,7 @@ struct MonoObject {
   MonoObject *image = nullptr, *texture = nullptr;
   std::vector<MonoObject *> children;
   std::vector<uint8_t> bytes; /* an array, or a texture's contents */
-  bool disposed = false;
+  bool disposed = false, hidden = false;
   float boxed = 0;
 };
 struct MonoString : MonoObject {};
@@ -52,6 +52,7 @@ static void on_ui() { assert(pthread_equal(ui, pthread_self())); }
 #define NUMBER(P) static void set_##P(MonoObject *o, float v) { on_ui(); o->numbers[#P] = v; }
 NUMBER(X) NUMBER(Y) NUMBER(Width) NUMBER(Height)
 static void set_scale(MonoObject *o, int v) { on_ui(); o->numbers["ImageScaleType"] = (float)v; }
+static void set_visible(MonoObject *o, bool v) { on_ui(); o->hidden = !v; }
 static void set_name(MonoObject *o, MonoString *s) { on_ui(); o->id = s->id; }
 
 #define T_BOOL {0x02, "Boolean"}
@@ -60,7 +61,7 @@ static void set_name(MonoObject *o, MonoString *s) { on_ui(); o->id = s->id; }
 #define T_ARRAY {0x1d, "Byte[]"}
 static std::vector<MonoMethod *> &methods() {
   static std::vector<MonoMethod *> all = {
-    new MonoMethod{&widget, "AppendChild", {{{0x12, "Widget"}}}, nullptr}, new MonoMethod{&widget, "RemoveChild", {{{0x12, "Widget"}}}, nullptr},
+    new MonoMethod{&widget, "AppendChild", {{{0x12, "Widget"}}}, nullptr}, new MonoMethod{&widget, "RemoveFromParent", {{}}, nullptr},
     new MonoMethod{&box, "LoadAsync", {{{0x0e, "String"}}}, nullptr}, new MonoMethod{&layers, "FindContainerSceneByPath", {{{0x0e, "String"}}}, nullptr},
     new MonoMethod{&texture, ".ctor", {{{0x0e, "String"}, T_BOOL}}, nullptr}, new MonoMethod{&texture, ".ctor", {{T_ARRAY, T_BOOL}}, nullptr},
     new MonoMethod{&texture, ".ctor", {{T_INT, T_INT, T_BOOL, T_ENUM}}, nullptr}, new MonoMethod{&texture, "Dispose", {{}}, nullptr},
@@ -102,7 +103,7 @@ void mono_free(void *p) { free(p); }
 MonoProperty *mono_class_get_property_from_name(MonoClass *c, const char *name) {
   static std::map<std::string, MonoProperty> made;
   struct { const char *name; void *set; } known[] = {{"X", (void *)set_X}, {"Y", (void *)set_Y}, {"Width", (void *)set_Width}, {"Height", (void *)set_Height},
-                                                    {"Name", (void *)set_name}, {"ImageScaleType", (void *)set_scale}, {"Image", nullptr}, {"RootWidget", nullptr}};
+                                                    {"Name", (void *)set_name}, {"ImageScaleType", (void *)set_scale}, {"Visible", (void *)set_visible}, {"Image", nullptr}, {"RootWidget", nullptr}};
   for (auto &k : known) if (!strcmp(k.name, name)) {
     auto &p = made[c->name + "." + name];
     if (!p.get) p = {new MonoMethod{c, std::string("get_") + name, {}, nullptr}, new MonoMethod{c, std::string("set_") + name, {}, k.set}};
@@ -133,8 +134,8 @@ MonoObject *mono_runtime_invoke(MonoMethod *m, void *self, void **args, MonoObje
   if (m->name == "get_RootWidget") return root;
   if (m->name == "get_Width" || m->name == "get_Height") { o->boxed = o->numbers[m->name.substr(4)]; return o; }
   if (m->name == "AppendChild") { o->children.push_back((MonoObject *)args[0]); return nullptr; }
-  if (m->name == "RemoveChild") {
-    for (auto i = o->children.begin(); i != o->children.end(); ++i) if (*i == args[0]) { o->children.erase(i); return nullptr; }
+  if (m->name == "RemoveFromParent") {
+    if (!is("noremove")) for (auto i = root->children.begin(); i != root->children.end(); ++i) if (*i == o) { root->children.erase(i); return nullptr; }
     return fail();
   }
   if (m->name == "LoadAsync") {
@@ -165,13 +166,13 @@ MonoObject *mono_runtime_invoke(MonoMethod *m, void *self, void **args, MonoObje
     auto a = (MonoArray *)args[1];
     if (is("inplacethrows") || a->bytes.size() != o->bytes.size()) return fail();
     /* The picture on the screen must never be written to. */
-    for (auto c : root->children) assert(!c->image || c->image->texture != o);
+    for (auto c : root->children) assert(c->hidden || !c->image || c->image->texture != o);
     o->bytes = a->bytes;
     return nullptr;
   }
   if (m->cls == &asset && m->name == ".ctor") { o->texture = (MonoObject *)args[0]; return nullptr; }
   if (m->name == "Dispose") {
-    for (auto c : root->children) assert(!c->image || (c->image != o && c->image->texture != o));
+    for (auto c : root->children) assert(c->hidden || !c->image || (c->image != o && c->image->texture != o));
     if (o->cls == &texture && !o->disposed) alive_textures--;
     o->disposed = true;
     return nullptr;
@@ -226,17 +227,19 @@ int main() {
     due += 1.0 / rate;
     test_tick();
     MonoObject *picture = nullptr;
-    for (auto c : root->children) if (c->id == "id_golive_picture") picture = c;
+    for (auto c : root->children) if (c->id == "id_golive_picture" && !c->hidden) picture = c;
     if (picture && picture->image && last) { if (picture->image != last) { held.push_back(ticks_shown); ticks_shown = 0; } ticks_shown++; }
     last = picture ? picture->image : nullptr;
     if (now() - saved > 0.2) {
       saved = now();
       f = fopen((dir() + "/screen.new").c_str(), "w");
       fprintf(f, "{\"widgets\":[");
-      for (size_t i = 0; i < root->children.size(); i++) {
-        auto c = root->children[i];
-        fprintf(f, "%s{\"id\":\"%s\",\"x\":%g,\"y\":%g,\"w\":%g,\"h\":%g,\"uri\":\"%s\",\"scale\":%g}", i ? "," : "", c->id.c_str(), c->numbers["X"], c->numbers["Y"], c->numbers["Width"],
+      const char *comma = "";
+      for (auto c : root->children) {
+        if (c->hidden) continue;
+        fprintf(f, "%s{\"id\":\"%s\",\"x\":%g,\"y\":%g,\"w\":%g,\"h\":%g,\"uri\":\"%s\",\"scale\":%g}", comma, c->id.c_str(), c->numbers["X"], c->numbers["Y"], c->numbers["Width"],
                 c->numbers["Height"], c->uri.c_str(), c->numbers["ImageScaleType"]);
+        comma = ",";
       }
       double mean = 0; int most = 0; size_t from = held.size() > 30 ? held.size() - 30 : 0;
       for (size_t i = from; i < held.size(); i++) { mean += held[i]; if (held[i] > most) most = held[i]; }

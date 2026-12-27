@@ -128,23 +128,77 @@ class EndToEnd(unittest.TestCase):
     def test_effects_helper(self):
         self.launch()
         effects = lambda: json.loads(self.ask("GET", "/api/status"))["effects"]
+        self.ask("POST", "/api/settings", overlay=1)
         time.sleep(1)
-        self.assertEqual(self.console.elves, [], "nothing extra runs while everything is off")
+        self.assertEqual(self.console.elves, [], "a frame alone needs nothing extra")
+        self.assertEqual(effects()["overlay"], {"state": "waiting", "text": "Shows when the webcam is on."})
+        self.ask("POST", "/api/settings", overlay=0)
         self.ask("POST", "/api/settings", webcam=1)
         self.until(lambda: len(self.console.elves) == 1)
         self.assertEqual(self.console.elves[0], (ROOT / "build/helper.elf").read_bytes())
         self.assertEqual(effects()["webcam"], {"state": "waiting", "text": "Getting ready."})
         helper = socket.create_connection(("127.0.0.1", 19492))
         self.addCleanup(helper.close)
-        self.assertEqual(helper.recv(15, socket.MSG_WAITALL), struct.pack("<3I3B", 0x33584647, 1, 3, 0, 1, 0))
+        self.assertEqual(helper.recv(20, socket.MSG_WAITALL), struct.pack("<3I3B", 0x33584647, 1, 8, 0, 1, 0) + bytes([2, 2, 255, 181, 71]))
         text = b"No webcam was found.".ljust(120, b"\0")
         helper.sendall(struct.pack("<3I3B", 0x33584647, 2, 363, 0, 3, 0) + bytes(120) + text + bytes(120))
         self.until(lambda: effects()["webcam"] == {"state": "problem", "text": "No webcam was found."})
         self.ask("POST", "/api/settings", webcam=0, mic=1)
-        self.assertEqual(helper.recv(15, socket.MSG_WAITALL)[12:], bytes([0, 0, 1]))
+        self.assertEqual(helper.recv(20, socket.MSG_WAITALL)[12:15], bytes([0, 0, 1]))
         self.assertEqual(effects()["webcam"], {"state": "off", "text": ""})
         helper.close()
         self.until(lambda: len(self.console.elves) == 2, 15)  # started again
+
+    def second(self):
+        return subprocess.run([str(APP)], env=self.env(), capture_output=True, text=True, timeout=20)
+
+    def test_started_twice(self):
+        self.launch()
+        r = self.second()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("already running", r.stdout)
+
+    def test_a_stuck_copy_is_explained(self):
+        with socket.create_server(("0.0.0.0", self.web)):  # has the port, never answers
+            r = self.second()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("stuck", r.stdout)
+        self.assertNotIn("browser:", r.stdout)
+
+    def test_quit_then_start_again(self):
+        for _ in range(3):
+            app = self.launch()
+            self.ask("POST", "/api/quit")
+            self.assertEqual(app.wait(10), 0)
+
+    def test_quit(self):
+        app = self.launch()
+        self.ask("POST", "/api/settings", webcam=1)
+        self.until(lambda: len(self.console.elves) == 1)
+        helper = socket.create_connection(("127.0.0.1", 19492))
+        self.addCleanup(helper.close)
+        self.assertEqual(helper.recv(20, socket.MSG_WAITALL)[12:15], bytes([0, 1, 0]))
+        self.ask("POST", "/api/quit")
+        self.assertEqual(helper.recv(20, socket.MSG_WAITALL)[12:15], bytes([0, 0, 0]), "the webcam goes off first")
+        self.assertEqual(helper.recv(1), b"", "then the helper is let go")
+        self.assertEqual(app.wait(10), 0)
+        self.assertIn("GoLive has quit", self.said())
+
+    def test_quit_while_live(self):
+        port, out = free_port(), f"{self.dir}/out.flv"
+        ffmpeg = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-listen", "1", "-i", f"rtmp://127.0.0.1:{port}/app/{KEY}", "-c", "copy", out], stderr=subprocess.DEVNULL)
+        self.addCleanup(ffmpeg.kill)
+        with TlsServer(lambda conn: relay(conn, port)) as server:
+            app = self.launch(server)
+            self.ask("POST", "/api/key", platform="twitch", key=KEY)
+            self.ask("POST", "/api/live", platform="twitch")
+            self.until(lambda: self.state() == "live")
+            time.sleep(2)
+            self.ask("POST", "/api/quit")
+            self.assertEqual(app.wait(25), 0)
+            self.assertEqual(ffmpeg.wait(10), 0, "the platform saw a proper end")
+        self.assertGreater(os.path.getsize(out), 10000)
+        self.assertNotIn(KEY, self.said())
 
     def test_stream_survives_a_capture_restart(self):
         port, out, connections = free_port(), f"{self.dir}/out.flv", []

@@ -31,9 +31,17 @@ void store_defaults(settings *s) {
   memset(s, 0, sizeof(*s));
   s->height = 1080;
   s->yt_privacy = YT_UNLISTED;
+  s->look = (fx_look){FX_BOTTOM_LEFT, FX_LARGE, {0xff, 0xb5, 0x47}};
   s->accounts[TWITCH].kbps = 6000;
   s->accounts[YOUTUBE].kbps = 8000;
   s->accounts[KICK].kbps = 8000;
+}
+
+int clean_color(const char *in, uint8_t rgb[3]) {
+  unsigned v;
+  if (strlen(in) != 6 || strspn(in, "0123456789abcdefABCDEF") != 6 || sscanf(in, "%x", &v) != 1) return -1;
+  rgb[0] = (uint8_t)(v >> 16); rgb[1] = (uint8_t)(v >> 8); rgb[2] = (uint8_t)v;
+  return 0;
 }
 
 static int clamp(int v, int low, int high) { return v < low ? low : v > high ? high : v; }
@@ -51,6 +59,9 @@ static void read_line(settings *s, char *line) {
   if (!strcmp(line, "overlay")) { s->overlay = atoi(value) == 1; return; }
   if (!strcmp(line, "webcam")) { s->webcam = atoi(value) == 1; return; }
   if (!strcmp(line, "mic")) { s->mic = atoi(value) == 1; return; }
+  if (!strcmp(line, "corner")) { s->look.corner = (uint8_t)clamp(atoi(value), 0, FX_CORNERS - 1); return; }
+  if (!strcmp(line, "size")) { s->look.size = (uint8_t)clamp(atoi(value), 0, FX_SIZES - 1); return; }
+  if (!strcmp(line, "color")) { clean_color(value, s->look.color); return; }
   if (!strcmp(line, "youtube.kids")) { s->yt_kids = atoi(value) == 1; return; }
   char *field = strchr(line, '.');
   if (!field) return;
@@ -87,6 +98,7 @@ static size_t to_text(const settings *s, char out[MAX_TEXT]) {
 #define ADD(...) n += (size_t)snprintf(out + n, MAX_TEXT - n, __VA_ARGS__) /* MAX_TEXT holds every field at its longest */
   ADD("golive 1\nheight=%d\nyoutube.privacy=%d\nyoutube.kids=%d\noverlay=%d\nwebcam=%d\nmic=%d\n", s->height, s->yt_privacy, s->yt_kids,
       s->overlay, s->webcam, s->mic);
+  ADD("corner=%d\nsize=%d\ncolor=%02x%02x%02x\n", s->look.corner, s->look.size, s->look.color[0], s->look.color[1], s->look.color[2]);
   for (int p = 0; p < PLATFORM_COUNT; p++) {
     const char *name = platform_names[p];
     const account *a = &s->accounts[p];

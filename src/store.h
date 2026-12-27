@@ -3,6 +3,7 @@
 #ifndef GOLIVE_STORE_H
 #define GOLIVE_STORE_H
 
+#include "../effects/wire.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -31,6 +32,7 @@ typedef struct {
   int height;                        /* 720 or 1080 */
   int yt_privacy, yt_kids;
   int overlay, webcam, mic;          /* effects that are on */
+  fx_look look;                      /* where the webcam is, and its frame's colour */
 } settings;
 
 extern const char *const platform_names[PLATFORM_COUNT];  /* "twitch", ... */
@@ -44,5 +46,6 @@ void store_drop_damaged(const char *dir); /* the copy kept of a damaged file, wh
 /* Tidy pasted text. 0 on success, -1 when it cannot be a key or address. */
 int clean_key(const char *in, char *out, size_t cap);
 int clean_url(const char *in, char *out, size_t cap);
+int clean_color(const char *in, uint8_t rgb[3]);  /* six hex digits, such as ffb547 */
 
 #endif

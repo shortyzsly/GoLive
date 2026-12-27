@@ -5,12 +5,9 @@ SHELLUI := effects/shellui
 WEBCAM := effects/webcam
 SHELLUI_FLAGS := -std=c++20 -Wall -Wextra -Werror -O2 -march=znver2 -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti -I$(SHELLUI) -Ithird_party/shsrv -Ibuild/gen
 
-build/gen/frames.h: effects/make_frames.py
-	@mkdir -p build/gen
-	python3 $< $@
 # Loaded into the PS5's interface by the helper, so it can't use the payload start-up code.
 RENDERER_SRC := $(SHELLUI)/renderer.cpp $(SHELLUI)/renderer_entry.cpp
-RENDERER_DEP := $(RENDERER_SRC) $(wildcard $(SHELLUI)/*.hpp) effects/wire.h build/gen/frames.h
+RENDERER_DEP := $(RENDERER_SRC) $(wildcard $(SHELLUI)/*.hpp) effects/wire.h
 build/renderer.elf: $(RENDERER_DEP) effects/check_renderer.py build/sdk/.done
 	$(PS5_CXX) $(SHELLUI_FLAGS) -fPIC -fno-zero-initialized-in-bss -fno-threadsafe-statics -fvisibility=hidden -shared -Wl,--shared -nostartfiles -o $@ $(RENDERER_SRC) \
 	  -Wl,-z,undefs -Wl,--gc-sections -Wl,-Bsymbolic -Wl,-e,elf_main -Wl,-z,now -Wl,--hash-style=sysv $(PS5_LINK)

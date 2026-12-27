@@ -2,7 +2,7 @@
 
 Stream PS5 gameplay to Twitch, YouTube or Kick without a PC or capture card. Send one `.elf` to a jailbroken PS5, open GoLive from the home screen, connect an account and go live.
 
-> **Early build.** Streaming, remote control, the frames and reading a USB webcam have worked on one PS5. The live webcam over a game and the microphone in the stream are new in v0.3 and haven't been confirmed on a console yet. Neither have other firmware versions, games in 120 Hz, switching games while live, long streams and account login.
+> **Early build.** Streaming, remote control, the webcam and its frame, and the microphone have worked on one PS5. These haven't been confirmed on a console yet: other firmware versions, games in 120 Hz, switching games while live, long streams and account login.
 
 ## You need
 
@@ -54,13 +54,13 @@ While your Google app is in testing, logins end after 7 days and you connect aga
 
 ## Webcam, overlay and microphone
 
-Next to **Remote control** are three switches: **Mic**, **Webcam** and **Overlay**. Green is on, red is off, and amber is on but needs attention, with the reason below. They work while you stream, and also from a paired device.
+Next to **Remote control** are three switches: **Mic**, **Webcam** and **Webcam frame**. Green is on, red is off, and amber is on but needs attention, with the reason below. They work while you stream, and also from a paired device.
 
-- **Webcam:** a USB webcam plugged straight into the PS5, bottom left over your game. It needs to follow the USB Video Class, as most webcams do.
-- **Overlay:** a frame around the game, and one around the webcam.
+- **Webcam:** a USB webcam plugged straight into the PS5, shown over your game. It needs to follow the USB Video Class, as most webcams do. **Webcam position** moves it to any corner, and **Webcam size** makes it small, medium or large.
+- **Webcam frame:** a border around the webcam. **Frame color** changes its color.
 - **Mic:** the microphone chosen in the PS5's settings, including a USB mixer, added to the game's sound. It's only listened to while you stream.
 
-You see the webcam and frames on your own screen too, because GoLive streams a copy of it. They start a few seconds after a game opens.
+You see the webcam and its frame on your own screen too, because GoLive streams a copy of it. They start a few seconds after a game opens.
 
 They're drawn by a small program loaded into the PS5's own interface. If that interface restarts, GoLive tries another way, then leaves it alone. Don't use another overlay, such as an FPS counter, at the same time. System software 14 and later isn't supported for these three.
 
@@ -72,6 +72,12 @@ They're drawn by a small program loaded into the PS5's own interface. If that in
 That device then has the same controls as the PS5. Each code works once and ends after 10 minutes or 5 wrong tries. Up to 4 devices stay paired until you choose **Remote control**, then **Disconnect all devices**, or GoLive restarts.
 
 The connection isn't encrypted. Someone able to watch your network's traffic could take over the controls or see a key you type, so use it only on a network you trust.
+
+## Quit GoLive
+
+Choose **Quit GoLive** and press it again to confirm. It ends the stream, turns off the webcam, its frame and the microphone, and closes GoLive. Your settings are kept. To use GoLive again, send the same `.elf`; the PS5 doesn't need a restart.
+
+A small, idle part stays in the PS5's interface until you restart it, because removing it could crash the interface. It draws and listens to nothing.
 
 ## Good to know
 

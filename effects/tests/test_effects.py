@@ -33,19 +33,22 @@ class Effects(unittest.TestCase):
         (self.dir / "pid").write_text("100")
         if game:
             (self.dir / "game").touch()
+        self.env = dict(os.environ, FAKE_DIR=tmp.name, FAKE_FRAME=str(self.dir / "usb.jpg"), FAKE=usb + " " + interface, TICKS=str(ticks), SCREEN=str(screen),
+                   FAKE_INTERFACE=str(HOST / "interface"))
+        self.launch()
+
+    def launch(self):
         listener = socket.socket()
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind(("127.0.0.1", MAIN))
         listener.listen(1)
         listener.settimeout(10)
-        env = dict(os.environ, FAKE_DIR=tmp.name, FAKE_FRAME=str(self.dir / "usb.jpg"), FAKE=usb + " " + interface, TICKS=str(ticks), SCREEN=str(screen),
-                   FAKE_INTERFACE=str(HOST / "interface"))
-        self.helper = subprocess.Popen([HOST / "helper"], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.helper = subprocess.Popen([HOST / "helper"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(self.stop)
         self.main, _ = listener.accept()
         listener.close()
         self.main.settimeout(10)
-        self.report = None
+        self.report, self.output = None, ""
 
     def stop(self):
         self.main.close()
@@ -56,8 +59,8 @@ class Effects(unittest.TestCase):
                 self.helper.kill()
         return self.output
 
-    def want(self, overlay=0, webcam=0, mic=0):
-        self.main.sendall(struct.pack("<3I3B", MAGIC, WANT, 3, overlay, webcam, mic))
+    def want(self, overlay=0, webcam=0, mic=0, corner=2, size=2, color="ffb547"):
+        self.main.sendall(struct.pack("<3I5B", MAGIC, WANT, 8, overlay, webcam, mic, corner, size) + bytes.fromhex(color))
 
     def exactly(self, n):
         out = b""
@@ -94,6 +97,39 @@ class Effects(unittest.TestCase):
     def ids(self, s):
         return [w["id"] for w in s["widgets"]]
 
+    def boxes(self, s):
+        return [(w["x"], w["y"], w["w"], w["h"]) for w in s["widgets"]]
+
+    def color(self, widget):
+        self.assertEqual(widget["scale"], 1, "stretched to fill")
+        pixels = ffmpeg("-i", widget["uri"][7:], "-f", "rawvideo", "-pix_fmt", "rgba", "-")
+        self.assertEqual(pixels, pixels[:4] * 256)
+        self.assertEqual(pixels[3], 255)
+        return pixels[:3].hex()
+
+    def test_places_sizes_and_colors(self):
+        self.start()
+        sizes = [(288, 162), (384, 216), (480, 270)]
+        self.want(overlay=1, webcam=1)
+        self.until(lambda r: r[0][0] == r[1][0] == WORKING)
+        for corner in range(4):
+            for size, (w, h) in enumerate(sizes):
+                x, y = 1880 - w if corner % 2 else 40, 1040 - h if corner >= 2 else 40
+                self.want(overlay=1, webcam=1, corner=corner, size=size)
+                s = self.screen(lambda s: s["widgets"] and self.boxes(s)[0] == (x, y, w, h))
+                self.assertEqual(self.boxes(s)[1:], [(x - 10, y - 10, w + 20, 10), (x - 10, y + h, w + 20, 10), (x - 10, y, 10, h), (x + w, y, 10, h)])
+                self.assertTrue(all(0 <= a and 0 <= b and a + c <= 1920 and b + d <= 1080 for a, b, c, d in self.boxes(s)))
+        for color in ("3d7bff", "101010", "ffffff", "ffb547"):
+            self.want(overlay=1, webcam=1, color=color)
+            s = self.screen(lambda s: len(s["widgets"]) == 5 and s["widgets"][1]["uri"].endswith(color + ".png"))
+            self.assertEqual({self.color(w) for w in s["widgets"][1:]}, {color})
+        self.until(lambda r: r[1][0] == WORKING)
+        time.sleep(1)
+        self.looks_right((self.dir / "picture").read_bytes())
+        s = self.screen()
+        self.assertEqual((s["textures"], s["exceptions"]), (2, 0), "nothing piles up")
+        self.assertEqual((self.dir / "loads").read_text(), "100\n", "loaded once")
+
     def looks_right(self, raw):
         self.assertEqual(len(raw), 480 * 270 * 4)
         self.assertEqual(set(raw[3::4]), {255})
@@ -106,11 +142,11 @@ class Effects(unittest.TestCase):
                 self.start(ticks=ticks)
                 self.want(overlay=1, webcam=1)
                 self.until(lambda r: r[0][0] == r[1][0] == WORKING)
-                s = self.screen(lambda s: len(s["widgets"]) == 6 and s["held"])
+                s = self.screen(lambda s: len(s["widgets"]) == 5 and s["held"])
                 self.assertEqual(self.ids(s)[0], "id_golive_picture", "everything else is drawn over it")
-                p, f = [next(w for w in s["widgets"] if w["id"] == i) for i in ("id_golive_picture", "id_golive_frame_4")]
+                p = s["widgets"][0]
                 self.assertEqual((p["x"], p["y"], p["w"], p["h"], p["scale"]), (40, 770, 480, 270, 1))
-                self.assertEqual((f["x"], f["y"], f["w"], f["h"]), (30, 760, 500, 290))
+                self.assertEqual(self.boxes(s)[1:], [(30, 760, 500, 10), (30, 1040, 500, 10), (30, 770, 10, 270), (520, 770, 10, 270)])
                 time.sleep(3)
                 s = self.screen()
                 self.assertGreaterEqual(s["held"], held - 0.6, s)
@@ -125,7 +161,7 @@ class Effects(unittest.TestCase):
     def test_4k_screen(self):
         self.start(screen=3840)
         self.want(overlay=1, webcam=1)
-        s = self.screen(lambda s: len(s["widgets"]) == 6, 20)
+        s = self.screen(lambda s: len(s["widgets"]) == 5, 20)
         p = next(w for w in s["widgets"] if w["id"] == "id_golive_picture")
         self.assertEqual((p["x"], p["y"], p["w"], p["h"]), (80, 1540, 960, 540))
 
@@ -145,9 +181,9 @@ class Effects(unittest.TestCase):
     def test_neither_way_works(self):
         self.start(interface="noinplace decodethrows")
         self.want(overlay=1, webcam=1)
-        r = self.until(lambda r: r[1][0] == PROBLEM and r[0][0] == WORKING)
+        r = self.until(lambda r: r[1][0] == PROBLEM and r[0][0] == WAITING)
         self.assertIn("moving picture", r[1][1])
-        self.assertEqual(len(self.screen()["widgets"]), 4, "the game frame stays")
+        self.assertEqual(self.screen(lambda s: not s["widgets"])["widgets"], [], "no empty frame")
 
     def test_switching_on_and_off(self):
         self.start()
@@ -155,14 +191,14 @@ class Effects(unittest.TestCase):
         time.sleep(3)
         self.assertFalse((self.dir / "loads").exists(), "nothing is loaded while everything is off")
         self.want(overlay=1)
-        self.until(lambda r: r[0][0] == WORKING and r[1][0] == OFF)
-        self.assertEqual(len(self.screen()["widgets"]), 4)
+        time.sleep(3)
+        self.assertFalse((self.dir / "loads").exists(), "a frame alone needs nothing")
         for _ in range(3):
             self.want(webcam=1)
             self.until(lambda r: r[1][0] == WORKING and r[0][0] == OFF)
             self.assertEqual(self.ids(self.screen(lambda s: len(s["widgets"]) == 1)), ["id_golive_picture"])
             self.want(overlay=1, webcam=1)
-            self.screen(lambda s: len(s["widgets"]) == 6)
+            self.screen(lambda s: len(s["widgets"]) == 5)
             self.want()
             self.until(lambda r: r[1][0] == OFF)
             self.assertEqual(self.screen(lambda s: not s["widgets"])["widgets"], [])
@@ -184,9 +220,9 @@ class Effects(unittest.TestCase):
     def test_no_webcam(self):
         self.start(usb="none")
         self.want(overlay=1, webcam=1)
-        r = self.until(lambda r: r[1][0] == PROBLEM and r[0][0] == WORKING)
+        r = self.until(lambda r: r[1][0] == PROBLEM and r[0][0] == WAITING)
         self.assertIn("No webcam was found", r[1][1])
-        self.assertEqual(len(self.screen()["widgets"]), 4, "no empty box")
+        self.assertEqual(self.screen()["widgets"], [], "no empty frame")
 
     def hear(self, seconds):
         s = socket.create_connection(("127.0.0.1", MIC), timeout=5)
@@ -237,8 +273,11 @@ class Effects(unittest.TestCase):
         self.until(lambda r: r[0][0] == r[1][0] == WORKING, 30)
         self.assertGreater(self.screen(lambda s: s["textures"] > 2)["textures"], 2, "the other way is tried")
         (self.dir / "pid").write_text("300")
-        self.until(lambda r: r[0][0] != WORKING)
-        r = self.until(lambda r: r[1][0] == PROBLEM and r[0][0] == WORKING, 30)
+        r = self.until(lambda r: "can't show" in r[1][1], 30)
+        for _ in range(200):
+            if len((self.dir / "loads").read_text().split()) == 3:
+                break
+            time.sleep(0.1)
         self.assertIn("can't show the webcam", r[1][1])
         (self.dir / "pid").write_text("400")
         r = self.until(lambda r: r[0][0] == PROBLEM, 30)
@@ -248,13 +287,50 @@ class Effects(unittest.TestCase):
     def test_refused(self):
         self.start()
         (self.dir / "refuse").touch()
-        self.want(overlay=1)
-        self.assertIn("Step: patch -5", self.until(lambda r: r[0][0] == PROBLEM)[0][1])
+        self.want(webcam=1)
+        self.assertIn("Step: patch -5", self.until(lambda r: r[1][0] == PROBLEM)[1][1])
         self.stop()
         self.start()
         (self.dir / "other").touch()
-        self.want(overlay=1)
-        self.assertIn("Another overlay", self.until(lambda r: r[0][0] == PROBLEM)[0][1])
+        self.want(webcam=1)
+        self.assertIn("Another overlay", self.until(lambda r: r[1][0] == PROBLEM)[1][1])
+
+    def test_nothing_drawn_is_left_behind(self):
+        for fake in ("", "noremove"):
+            with self.subTest(fake=fake):
+                self.start(interface=fake)
+                for _ in range(3):
+                    self.want(overlay=1, webcam=1)
+                    self.screen(lambda s: len(s["widgets"]) == 5, 20)
+                    self.want(webcam=1)  # only the frame goes
+                    self.assertEqual(self.ids(self.screen(lambda s: len(s["widgets"]) == 1)), ["id_golive_picture"])
+                self.until(lambda r: r[1][0] == WORKING)
+                (self.dir / "keep").touch()
+                interface = int((self.dir / "marker").read_text())
+                try:
+                    self.main.close()  # GoLive is gone without a word
+                    self.assertEqual(self.helper.wait(15), 0)
+                    self.assertEqual(self.screen(lambda s: not s["widgets"])["widgets"], [])
+                finally:
+                    os.kill(interface, 9)
+
+    def test_quit_and_send_again(self):
+        self.start()
+        self.want(overlay=1, webcam=1)
+        self.until(lambda r: r[1][0] == WORKING)
+        (self.dir / "keep").touch()  # the part in the interface outlives the helper
+        self.addCleanup(os.kill, int((self.dir / "marker").read_text()), 9)
+        self.want()
+        self.assertEqual(self.screen(lambda s: not s["widgets"])["widgets"], [])
+        self.main.close()
+        self.assertEqual(self.helper.wait(15), 0)
+        time.sleep(1)
+        self.assertEqual(self.screen()["widgets"], [], "nothing is left on the screen")
+        self.launch()
+        self.want(overlay=1, webcam=1)
+        self.until(lambda r: r[0][0] == r[1][0] == WORKING)
+        self.assertEqual(len(self.screen(lambda s: len(s["widgets"]) == 5)["widgets"]), 5)
+        self.assertEqual((self.dir / "loads").read_text(), "100\n", "nothing was loaded a second time")
 
     def test_ends_with_golive(self):
         self.start()

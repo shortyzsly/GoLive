@@ -3,7 +3,7 @@
  * Copyright (C) 2026 porhe911
  * Modifications Copyright (C) 2026 khalifa007 (SimpleFPS)
  * Modifications Copyright (C) 2026 erickdavestech
- * Changed for GoLive, 2026: draws two frames and a live picture, and reads the
+ * Changed for GoLive, 2026: draws a live picture and its frame, and reads the
  * microphone. Making pictures from memory follows ps5-mono-overlay by xCENTx.
  *
  * SPDX-License-Identifier: GPL-3.0-or-later
@@ -11,7 +11,6 @@
  * Runs inside the PS5's own interface (SceShellUI). It never touches the game.
  */
 
-#include "frames.h" /* made by make_frames.py */
 #include "renderer.hpp"
 #include "shellui_hook_protocol.hpp"
 #include "../wire.h"
@@ -136,11 +135,12 @@ mono_gchandle_free_t mono_gchandle_free_ = mono_gchandle_free;
 MonoDomain* g_domain{};
 MonoImage* g_pui_image{};
 std::uint32_t g_game_scene_handle{};
-enum { kPicture, kCameraFrame, kEdges, kWidgets = kEdges + 4 }; /* drawn in this order */
+enum { kPicture, kEdges, kWidgets = kEdges + 4 }; /* drawn in this order */
 std::uint32_t g_widgets[kWidgets]{};
 MonoMethod* g_find_scene_method{};
 bool g_background_render_mode = false;
-unsigned g_built = 0; /* kOverlay and kCamera, as drawn now */
+unsigned g_built = 0; /* kCamera and kFrame, as drawn now */
+fx_look g_built_look{};
 int g_build_failures = 0;
 
 using application_update_t = void (*)(MonoObject*);
@@ -739,39 +739,31 @@ MonoObject* get_root_widget() {
     return getter ? invoke(getter, game_scene) : nullptr;
 }
 
-bool remove_child(MonoObject* root, MonoObject* child) {
-    if (!root || !child || !g_pui_image || !mono_runtime_invoke_)
-        return false;
+template <typename T>
+bool set_property_direct(MonoClass* klass, MonoObject* instance, const char* name, T value);
 
-    MonoClass* klass = mono_class_from_name_(
-        g_pui_image,
-        "Sce.PlayStation.PUI.UI2",
-        "Widget");
-    MonoMethod* method = klass
-        ? mono_class_get_method_from_name_(klass, "RemoveChild", 1)
-        : nullptr;
-    if (!method)
-        return false;
-
-    void* args[1] = {child};
-    MonoObject* exception = nullptr;
-    mono_runtime_invoke_(method, root, args, &exception);
-    return exception == nullptr;
-}
-
-void remove_and_release_handle(MonoObject* root, std::uint32_t& handle) {
-    if (handle != 0) {
-        MonoObject* target = managed_target(handle);
-        if (target && root) {
-            remove_child(root, target);
-        }
-        release_managed_handle(handle);
+/* Takes a widget off the screen. RemoveChild left it there on a real console,
+ * so it is hidden first and then removed: either one is enough. */
+void take_down(std::uint32_t& handle) {
+    if (handle == 0)
+        return;
+    MonoClass* klass = mono_class_from_name_(g_pui_image, "Sce.PlayStation.PUI.UI2", "Widget");
+    MonoObject* widget = managed_target(handle);
+    if (klass && widget) {
+        const bool hidden = set_property_direct(klass, widget, "Visible", false);
+        MonoMethod* remove = mono_class_get_method_from_name_(klass, "RemoveFromParent", 0);
+        MonoObject* exception = nullptr;
+        if (remove)
+            mono_runtime_invoke_(remove, widget, nullptr, &exception);
+        if (!hidden || !remove || exception)
+            log_line("take down hidden=%d removed=%d", hidden ? 1 : 0, remove && !exception ? 1 : 0);
     }
+    release_managed_handle(handle);
 }
 
-void release_widgets(MonoObject* root) {
+void release_widgets() {
     for (auto& handle : g_widgets)
-        remove_and_release_handle(root, handle);
+        take_down(handle);
     g_built = 0;
     g_build_failures = 0;
 }
@@ -797,8 +789,7 @@ bool refresh_game_scene() {
         return false;
 
     if (managed_target(g_game_scene_handle) != game_scene) {
-        MonoObject* old_root = get_root_widget();
-        release_widgets(old_root);
+        release_widgets();
         if (!replace_managed_handle(g_game_scene_handle, game_scene))
             return false;
         log_line(
@@ -906,6 +897,7 @@ MonoObject* create_imagebox(
     ok &= set_property_direct(klass, box, "Y", y);
     ok &= set_property_direct(klass, box, "Width", w);
     ok &= set_property_direct(klass, box, "Height", h);
+    ok &= set_property_direct(klass, box, "ImageScaleType", 1); /* fill the box */
 
     MonoMethod* load = mono_class_get_method_from_name_(klass, "LoadAsync", 1);
     if (!load) {
@@ -935,37 +927,68 @@ float get_widget_float(MonoObject* w, const char* name) {
     return boxed ? *reinterpret_cast<float*>(boxed) : 0.0f;
 }
 
-/* The interface can't read /data: loading an image from there hangs the console. */
-const char* image_folder() {
-#ifdef GOLIVE_TEST
-    static const char* const candidates[] = {"/no_such_folder", test_folder()};
-#else
-    static const char* const candidates[] = {"/Temp", "/download", "/system_tmp"};
-#endif
-    static const char* folder = nullptr;
-    static bool tried = false;
-    if (tried)
-        return folder;
-    tried = true;
-    for (const char* candidate : candidates) {
-        bool ok = true;
-        char path[160];
-        for (int i = 0; i < FRAME_PNG_COUNT && ok; ++i) {
-            std::snprintf(path, sizeof path, "%s/golive_%s", candidate, frame_pngs[i].file);
-            ok = write_file_once(path, frame_pngs[i].data, frame_pngs[i].size);
-        }
-        if (ok) {
-            folder = candidate;
-            break;
-        }
+/* A 16x16 PNG of one colour, uncompressed. After ps5-mono-overlay by xCENTx. */
+constexpr unsigned kSolidRaw = 16 * (1 + 16 * 4), kSolidSize = 8 + 25 + 12 + 11 + kSolidRaw + 12;
+
+void solid_png(const std::uint8_t rgb[3], std::uint8_t* out) {
+    static constexpr std::uint8_t start[] = {137, 80, 78, 71, 13, 10, 26, 10};
+    static constexpr std::uint8_t header[] = {0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0};
+    std::uint8_t data[11 + kSolidRaw] = {0x78, 1, 1, kSolidRaw & 255, kSolidRaw >> 8, ~kSolidRaw & 255, (~kSolidRaw >> 8) & 255};
+    std::uint32_t a = 1, b = 0;
+    for (unsigned i = 0; i < kSolidRaw; ++i) {
+        const unsigned column = i % 65; /* a filter byte, then 16 pixels */
+        const std::uint8_t v = !column ? 0 : (column - 1) % 4 == 3 ? 255 : rgb[(column - 1) % 4];
+        data[7 + i] = v;
+        a = (a + v) % 65521;
+        b = (b + a) % 65521;
     }
-    log_line("images folder=%s", folder ? folder : "none");
-    return folder;
+    const auto put32 = [](std::uint8_t* to, std::uint32_t v) {
+        for (int i = 0; i < 4; ++i)
+            to[i] = static_cast<std::uint8_t>(v >> (24 - 8 * i));
+    };
+    put32(data + 7 + kSolidRaw, b << 16 | a);
+    const auto chunk = [&](const char* type, const std::uint8_t* from, unsigned size) {
+        put32(out, size);
+        std::memcpy(out + 4, type, 4);
+        if (size)
+            std::memcpy(out + 8, from, size);
+        std::uint32_t crc = ~0u;
+        for (unsigned i = 4; i < 8 + size; ++i) {
+            crc ^= out[i];
+            for (int bit = 0; bit < 8; ++bit)
+                crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+        }
+        put32(out + 8 + size, ~crc);
+        out += 12 + size;
+    };
+    std::memcpy(out, start, sizeof start);
+    out += sizeof start;
+    chunk("IHDR", header, sizeof header);
+    chunk("IDAT", data, sizeof data);
+    chunk("IEND", nullptr, 0);
+}
+
+/* Saves a picture of the colour where the interface can load it. It can't read
+ * /data: loading an image from there hangs the console. */
+bool color_uri(const std::uint8_t rgb[3], char (&uri)[192]) {
+#ifdef GOLIVE_TEST
+    static const char* const folders[] = {"/no_such_folder", test_folder()};
+#else
+    static const char* const folders[] = {"/Temp", "/download", "/system_tmp"};
+#endif
+    std::uint8_t png[kSolidSize];
+    solid_png(rgb, png);
+    for (const char* folder : folders) {
+        std::snprintf(uri, sizeof uri, "file://%s/golive_%02x%02x%02x.png", folder, rgb[0], rgb[1], rgb[2]);
+        if (write_file_once(uri + 7, png, sizeof png))
+            return true;
+    }
+    return false;
 }
 
 /* ---- what the helper asked for ---- */
 
-constexpr unsigned kOverlay = 1, kCamera = 2;
+constexpr unsigned kCamera = 1, kFrame = 2;
 constexpr unsigned kPictureRoom = FX_RAW_SIZE + 1024;
 pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER; /* for the block below */
 fx_show g_show{};
@@ -976,7 +999,7 @@ bool g_fresh = false;
 
 std::atomic<std::uint32_t> g_ticks{0}, g_rate{60}, g_shown{0};
 std::atomic<int> g_bad_method{0};
-std::atomic_bool g_frames_on{false}, g_draw_failed{false};
+std::atomic_bool g_frame_on{false}, g_draw_failed{false};
 
 /* ---- a picture made from memory ---- */
 
@@ -1146,29 +1169,44 @@ MonoObject* create_picture_box(float x, float y, float w, float h) {
     return ok ? box : nullptr;
 }
 
-bool build(MonoObject* root, unsigned want) {
-    const char* folder = want & kOverlay ? image_folder() : "";
-    const float sx = get_widget_float(root, "Width") / 1920.0f, sy = get_widget_float(root, "Height") / 1080.0f;
-    if (!folder || sx <= 0.001f || sy <= 0.001f)
+struct Area { float x, y, w, h; };      /* on a 1920x1080 screen */
+constexpr float kEdge = 10, kMargin = 40;
+
+/* Where the webcam's picture goes. Its frame is drawn around it. */
+Area camera_area(const fx_look& look) {
+    static constexpr float widths[FX_SIZES] = {288, 384, FX_WIDTH};
+    const float w = widths[look.size < FX_SIZES ? look.size : FX_LARGE], h = w * FX_HEIGHT / FX_WIDTH;
+    const bool right = look.corner == FX_TOP_RIGHT || look.corner == FX_BOTTOM_RIGHT;
+    const bool bottom = look.corner == FX_BOTTOM_LEFT || look.corner == FX_BOTTOM_RIGHT;
+    return {right ? 1920 - kMargin - w : kMargin, bottom ? 1080 - kMargin - h : kMargin, w, h};
+}
+
+/* Four edges just outside `in`. */
+bool build_frame(MonoObject* root, const Area& in, const std::uint8_t rgb[3], float sx, float sy) {
+    char uri[192];
+    if (!color_uri(rgb, uri))
         return false;
-    if (want & kCamera) {
-        MonoObject* box = create_picture_box(CAMERA_X * sx, CAMERA_Y * sy, FX_WIDTH * sx, FX_HEIGHT * sy);
-        if (!box || !append_child(root, box) || !replace_managed_handle(g_widgets[kPicture], box))
-            return false;
-    }
-    for (int i = 0; i < FRAME_PNG_COUNT; ++i) {
-        const auto& f = frame_pngs[i];
-        const bool camera = i == FRAME_CAMERA;
-        if (!(want & kOverlay) || (camera && !(want & kCamera)))
-            continue;
-        char id[40], uri[192];
-        std::snprintf(id, sizeof id, "id_golive_frame_%d", i);
-        std::snprintf(uri, sizeof uri, "file://%s/golive_%s", folder, f.file);
-        MonoObject* box = create_imagebox(id, f.x * sx, f.y * sy, f.w * sx, f.h * sy, uri);
-        if (!box || !append_child(root, box) || !replace_managed_handle(g_widgets[camera ? int(kCameraFrame) : kEdges + i], box))
+    const Area edges[4] = {{in.x - kEdge, in.y - kEdge, in.w + 2 * kEdge, kEdge}, {in.x - kEdge, in.y + in.h, in.w + 2 * kEdge, kEdge},
+                           {in.x - kEdge, in.y, kEdge, in.h}, {in.x + in.w, in.y, kEdge, in.h}};
+    for (int i = 0; i < 4; ++i) {
+        const Area& e = edges[i];
+        char id[40];
+        std::snprintf(id, sizeof id, "id_golive_edge_%d", i);
+        MonoObject* box = create_imagebox(id, e.x * sx, e.y * sy, e.w * sx, e.h * sy, uri);
+        if (!box || !append_child(root, box) || !replace_managed_handle(g_widgets[kEdges + i], box))
             return false;
     }
     return true;
+}
+
+bool build(MonoObject* root, unsigned want, const fx_look& look) {
+    const float sx = get_widget_float(root, "Width") / 1920.0f, sy = get_widget_float(root, "Height") / 1080.0f;
+    if (sx <= 0.001f || sy <= 0.001f)
+        return false;
+    const Area at = camera_area(look);
+    MonoObject* box = create_picture_box(at.x * sx, at.y * sy, at.w * sx, at.h * sy);
+    return box && append_child(root, box) && replace_managed_handle(g_widgets[kPicture], box) &&
+           (!(want & kFrame) || build_frame(root, at, look.color, sx, sy));
 }
 
 void draw() {
@@ -1185,34 +1223,36 @@ void draw() {
         arrived_at = tick;
     /* The webcam appears with its first picture and goes when they stop. */
     const bool live = show.webcam && any && show.method && g_bad_method.load() != show.method && tick - arrived_at < 2 * rate;
-    const unsigned want = (show.overlay ? kOverlay : 0) | (live ? kCamera : 0);
+    const unsigned want = !live ? 0 : show.overlay ? kCamera | kFrame : kCamera;
     if (!want && !g_built)
         return;
     if (!refresh_game_scene()) {
-        release_widgets(get_root_widget());
-        g_frames_on = false;
+        release_widgets();
+        g_frame_on = false;
         return;
     }
     MonoObject* root = get_root_widget();
     if (!root)
         return;
-    if (g_built != want) {
-        static unsigned refused = 0;
-        if (g_build_failures >= 3 && refused == want)
+    if (g_built != want || (want && std::memcmp(&g_built_look, &show.look, sizeof(fx_look)) != 0)) {
+        static fx_show refused{};
+        const bool same = std::memcmp(&refused, &show, sizeof show) == 0;
+        if (g_build_failures >= 3 && same)
             return;
-        refused = want;
+        refused = show;
         const int failures = g_build_failures;
-        release_widgets(root);
-        if (want && !build(root, want)) {
-            release_widgets(root);
+        release_widgets();
+        if (want && !build(root, want, show.look)) {
+            release_widgets();
             g_build_failures = failures + 1;
             g_draw_failed = g_build_failures >= 3;
             return;
         }
         g_built = want;
+        g_built_look = show.look;
         g_draw_failed = false;
         shown_at = tick - rate;
-        g_frames_on = (want & kOverlay) != 0;
+        g_frame_on = (want & kFrame) != 0;
     }
     /* This runs once for each screen update, 60 or 120 a second. A picture is
      * shown for the same number of updates each time, so it moves evenly. */
@@ -1376,7 +1416,7 @@ void report_state() {
     s.pictures = g_shown.load();
     s.mic = static_cast<std::uint32_t>(g_mic_state.load());
     s.error = g_mic_error.load();
-    s.frames = g_frames_on.load();
+    s.frame = g_frame_on.load();
     s.bad_method = static_cast<std::uint8_t>(g_bad_method.load());
     send_message(FX_STATE, &s, sizeof s);
 }

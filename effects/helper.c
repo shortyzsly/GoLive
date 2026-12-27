@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * The effects helper: the webcam, and the renderer in the PS5's interface that
- * draws it, draws the frames and reads the microphone. A process of its own, so
+ * draws it, draws its frame and reads the microphone. A process of its own, so
  * that nothing here can end a stream. */
 #include "console.h"
 #include "picture.h"
@@ -29,6 +29,7 @@ static atomic_int want[FX_COUNT], quitting;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER, renderer_lock = PTHREAD_MUTEX_INITIALIZER, mic_lock = PTHREAD_MUTEX_INITIALIZER;
 static int main_fd = -1, renderer_fd = -1, mic_fd = -1;
 static fx_state state;           /* the renderer's last words, with `lock` */
+static fx_look look;             /* with `lock` */
 static int64_t state_at;
 static atomic_int method = FX_IN_PLACE, showing_webcam;
 
@@ -79,8 +80,12 @@ static void *main_thread(void *arg) {
   (void)arg;
   fx_header h;
   fx_want w;
-  while (!recv_all(main_fd, &h, sizeof(h)) && h.magic == FX_MAGIC && h.type == FX_WANT && h.len == sizeof(w) && !recv_all(main_fd, &w, sizeof(w)))
+  while (!recv_all(main_fd, &h, sizeof(h)) && h.magic == FX_MAGIC && h.type == FX_WANT && h.len == sizeof(w) && !recv_all(main_fd, &w, sizeof(w))) {
+    pthread_mutex_lock(&lock);
+    look = w.look;
+    pthread_mutex_unlock(&lock);
     for (int i = 0; i < FX_COUNT; i++) want[i] = w.on[i] != 0;
+  }
   quitting = 1;
   return NULL;
 }
@@ -202,7 +207,7 @@ int main(void) {
   fx_report last = {0};
   for (; !quitting; usleep(100000), second = (second + 1) % 10) {
     int64_t now = now_ms();
-    int any = want[FX_OVERLAY] || want[FX_WEBCAM] || want[FX_MIC];
+    int any = want[FX_WEBCAM] || want[FX_MIC];
     if (!second) { /* once a second */
       pid_t p = console_interface();
       steady = p > 0 && p == pid ? steady + 1 : 0;
@@ -225,6 +230,7 @@ int main(void) {
     }
     pthread_mutex_lock(&lock);
     fx_state s = state;
+    fx_look how = look;
     int connected = state_at && now - state_at < 5000;
     pthread_mutex_unlock(&lock);
     if (connected && loaded < 0) { loaded = pid; came = now; }
@@ -267,7 +273,7 @@ int main(void) {
     pthread_mutex_lock(&mic_lock);
     int streaming = mic_fd >= 0;
     pthread_mutex_unlock(&mic_lock);
-    fx_show show = {(uint8_t)want[FX_OVERLAY], (uint8_t)use_camera, (uint8_t)(want[FX_MIC] && streaming), (uint8_t)method};
+    fx_show show = {(uint8_t)want[FX_OVERLAY], (uint8_t)use_camera, (uint8_t)(want[FX_MIC] && streaming), (uint8_t)method, how};
     if (!connected) memset(&shown, 0xff, sizeof(shown));
     else if (memcmp(&show, &shown, sizeof(show)) && !to_renderer(FX_SHOW, &show, sizeof(show))) shown = show;
 
@@ -279,7 +285,11 @@ int main(void) {
       else if (*blocked) put(&r, i, FX_PROBLEM, blocked);
       else if (!game) put(&r, i, FX_WAITING, "Starts when a game is open.");
       else if (!connected) put(&r, i, FX_WAITING, "Getting ready.");
-      else if (i == FX_OVERLAY) put(&r, i, s.frames ? FX_WORKING : !strcmp(s.stage, "draw_failed") ? FX_PROBLEM : FX_WAITING, s.frames ? "" : strcmp(s.stage, "draw_failed") ? "Getting ready." : "The PS5 wouldn't draw the frames.");
+      else if (i == FX_OVERLAY) {
+        if (s.frame) put(&r, i, FX_WORKING, "");
+        else if (!strcmp(s.stage, "draw_failed")) put(&r, i, FX_PROBLEM, "The PS5 wouldn't draw the frame.");
+        else put(&r, i, FX_WAITING, "Shows with the webcam's picture.");
+      }
       else if (i == FX_WEBCAM) {
         if (s.pictures != pictures) { pictures = s.pictures; pictures_at = now; }
         if (*webcam_blocked) put(&r, i, FX_PROBLEM, webcam_blocked);
@@ -303,5 +313,8 @@ int main(void) {
     }
   }
   if (camera_on) camera_stop();
+#ifdef __PROSPERO__
+  _exit(0); /* its threads still run; see the end of src/main.c */
+#endif
   return 0; /* the renderer hides everything once this connection is gone */
 }

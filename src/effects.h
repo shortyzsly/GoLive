@@ -6,7 +6,7 @@
 #include "../effects/wire.h"
 
 int effects_start(void);                   /* 0 or -1 */
-void effects_want(const uint8_t on[FX_COUNT]);
+void effects_want(const fx_want *w);
 void effects_status(fx_report *out);
 int helper_launch(void);                   /* 0 or -1. Provided by main.c. */
 

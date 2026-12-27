@@ -28,6 +28,7 @@
   button.go { color: #14100a; background: var(--go); border-color: var(--go); }
   button.stop { color: #1c0504; background: #ff8a83; border-color: #ff8a83; }
   .switch::before { content: ""; display: inline-block; width: 18px; height: 18px; margin-right: 12px; border-radius: 50%; background: currentColor; }
+  .paint i { display: inline-block; width: 30px; height: 30px; margin-left: 12px; border: 2px solid #f3f5f9; border-radius: 6px; vertical-align: middle; }
   .switch.off { color: #ffb4ad; border-color: #e0554c; background: #3a1517; }
   .switch.on { color: #06210f; border-color: #3ddc84; background: #3ddc84; }
   .switch.problem { color: #241500; border-color: #ffb547; background: #ffb547; }
@@ -106,11 +107,17 @@
     </div>
     <p id="effects" role="status"></p>
     <div class="settings">
+      <button id="corner"></button>
+      <button id="size"></button>
+      <button id="color" class="paint"></button>
+    </div>
+    <div class="settings">
       <button id="height"></button>
       <button id="privacy"></button>
       <button id="kids"></button>
       <button id="apptwitch"></button>
       <button id="appyoutube"></button>
+      <button id="quit">Quit GoLive</button>
     </div>
   </main>
 </div>
@@ -207,8 +214,24 @@ press($('height'), () => send('settings', { height: s.height === 1080 ? 720 : 10
 press($('privacy'), () => send('settings', { privacy: (s.privacy + 1) % 3 }));
 press($('kids'), () => send('settings', { kids: s.kids ? 0 : 1 }));
 
-const effects = { mic: 'Mic', webcam: 'Webcam', overlay: 'Overlay' };
+const effects = { mic: 'Mic', webcam: 'Webcam', overlay: 'Webcam frame' };
 Object.keys(effects).forEach(e => press($(e), () => send('settings', { [e]: s.effects[e].state === 'off' ? 1 : 0 })));
+
+const corners = ['Top left', 'Top right', 'Bottom left', 'Bottom right'], clockwise = [1, 3, 0, 2], sizes = ['Small', 'Medium', 'Large'];
+const colors = [['ffb547', 'Amber'], ['ff8a3d', 'Orange'], ['ff3b30', 'Red'], ['ff5cc8', 'Pink'], ['9d5cff', 'Purple'], ['3d7bff', 'Blue'], ['35d0ff', 'Cyan'], ['3ddc84', 'Green'], ['ffffff', 'White'], ['101010', 'Black']];
+press($('corner'), () => send('settings', { corner: clockwise[s.look.corner] }));
+press($('size'), () => send('settings', { size: (s.look.size + 1) % 3 }));
+press($('color'), () => send('settings', { color: colors[(colors.findIndex(c => c[0] === s.look.color) + 1) % colors.length][0] }));
+
+/* Quitting takes two presses, a few seconds apart at most. */
+let sure = 0, ended = false;
+press($('quit'), async () => {
+  if (Date.now() - sure > 5000) {
+    sure = Date.now();
+    $('quit').textContent = 'Press again to quit';
+    setTimeout(() => { if (!ended && Date.now() - sure >= 5000) $('quit').textContent = 'Quit GoLive'; }, 5000);
+  } else if (await send('quit')) { ended = true; draw(); }
+});
 
 /* Modes: 'type' and 'apptype' are typed here; 'phone', 'app' and 'account' show a QR code. */
 function typed(p) { return p.mode === 'type' || p.mode === 'apptype'; }
@@ -278,8 +301,8 @@ function sentence() {
 function draw() {
   if (!s) return;
   const busy = s.state !== 'idle' && s.state !== 'failed';
-  $('state').textContent = offline ? 'GoLive isn’t running. Send the payload again.' : note || sentence();
-  $('state').className = offline || note ? 'failed' : s.state === 'capture' ? 'live' : s.state;
+  $('state').textContent = ended ? (offline ? 'GoLive has quit. Send the payload again to use it.' : 'Quitting…') : offline ? 'GoLive isn’t running. Send the payload again.' : note || sentence();
+  $('state').className = ended ? '' : offline || note ? 'failed' : s.state === 'capture' ? 'live' : s.state;
   Object.keys(names).forEach(p => {
     const a = s.accounts[p], r = rows[p], on = busy && s.platform === p;
     r.row.className = on ? 'row on' : 'row';
@@ -309,6 +332,12 @@ function draw() {
     $(e).textContent = effects[e] + ': ' + (state === 'off' ? 'Off' : 'On');
     $(e).setAttribute('aria-pressed', state === 'off' ? 'false' : 'true');
   });
+  $('quit').hidden = ended;
+  $('corner').textContent = 'Webcam position: ' + corners[s.look.corner];
+  $('size').textContent = 'Webcam size: ' + sizes[s.look.size];
+  $('color').textContent = 'Frame color: ' + (colors.find(c => c[0] === s.look.color) || ['', 'Custom'])[1];
+  $('color').append(make('i'));
+  $('color').lastChild.style.background = '#' + s.look.color;
   $('effects').textContent = Object.keys(effects).filter(e => s.effects[e].text).map(e => effects[e] + ': ' + s.effects[e].text).join('\n');
   const devices = Math.min(s.remote.paired, 4);
   $('remote').textContent = 'Remote control: ' + (devices ? devices + (devices === 1 ? ' device' : ' devices') : 'Off');

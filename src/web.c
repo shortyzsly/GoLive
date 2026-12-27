@@ -41,7 +41,7 @@ typedef enum { NO_LOGIN, WAITING, DONE, EXPIRED, DENIED, LOGIN_FAILED } login_st
 
 static struct {
   pthread_mutex_t lock;
-  int port, listener, phones;
+  int port, listener, phones, quitting;
   char dir[128];
   settings conf;
   /* the one login that can be under way */
@@ -411,7 +411,8 @@ static void add_string(text *t, const char *name, const char *value) {
 
 /* With the lock held. */
 static void apply_effects(void) {
-  effects_want((const uint8_t[FX_COUNT]){[FX_OVERLAY] = W.conf.overlay != 0, [FX_WEBCAM] = W.conf.webcam != 0, [FX_MIC] = W.conf.mic != 0});
+  if (W.quitting) return;
+  effects_want(&(fx_want){.on = {[FX_OVERLAY] = W.conf.overlay != 0, [FX_WEBCAM] = W.conf.webcam != 0, [FX_MIC] = W.conf.mic != 0}, .look = W.conf.look});
 }
 
 static void status_page(const request *q) {
@@ -438,6 +439,8 @@ static void status_page(const request *q) {
     add(&t, "}");
   }
   add(&t, "}");
+  const fx_look *l = &W.conf.look;
+  add(&t, ",\"look\":{\"corner\":%d,\"size\":%d,\"color\":\"%02x%02x%02x\"}", l->corner, l->size, l->color[0], l->color[1], l->color[2]);
   add(&t, ",\"height\":%d,\"privacy\":%d,\"kids\":%s,\"accounts\":{", W.conf.height, W.conf.yt_privacy, W.conf.yt_kids ? "true" : "false");
   for (int p = 0; p < PLATFORM_COUNT; p++) {
     const account *a = &W.conf.accounts[p];
@@ -500,6 +503,9 @@ static void change_settings(const request *q) {
   if (!field(q, "overlay", v, sizeof(v))) W.conf.overlay = atoi(v) == 1;
   if (!field(q, "webcam", v, sizeof(v))) W.conf.webcam = atoi(v) == 1;
   if (!field(q, "mic", v, sizeof(v))) W.conf.mic = atoi(v) == 1;
+  if (!field(q, "corner", v, sizeof(v)) && atoi(v) >= 0 && atoi(v) < FX_CORNERS) W.conf.look.corner = (uint8_t)atoi(v);
+  if (!field(q, "size", v, sizeof(v)) && atoi(v) >= 0 && atoi(v) < FX_SIZES) W.conf.look.size = (uint8_t)atoi(v);
+  if (!field(q, "color", v, sizeof(v))) clean_color(v, W.conf.look.color);
   for (int p = 0; p < PLATFORM_COUNT; p++)
     if (!field(q, platform_names[p], v, sizeof(v))) {
       int n = atoi(v), max = platform_max_kbps[p];
@@ -512,8 +518,26 @@ static void change_settings(const request *q) {
   say(q, failed ? 500 : 200, failed ? "GoLive couldn't save the settings." : "");
 }
 
+/* What was switched on stays saved for next time. */
+static void quit(const request *q) {
+  lock();
+  W.quitting = 1;
+  end_login(NO_LOGIN);
+  effects_want(&(fx_want){.look = W.conf.look});
+  unlock();
+  session_stop();
+  say(q, 200, "");
+}
+int web_quit(void) {
+  lock();
+  int q = W.quitting;
+  unlock();
+  return q;
+}
+
 static void go_live(const request *q) {
   platform p;
+  if (web_quit()) { say(q, 409, "GoLive is quitting."); return; }
   if (platform_field(q, &p)) { say(q, 400, "Unknown platform."); return; }
   lock();
   settings s = W.conf;
@@ -724,6 +748,7 @@ static void route(request *q) {
     else say(q, 404, "Not found.");
   } else if (IS("/api/live")) go_live(q);
   else if (IS("/api/stop")) { session_stop(); say(q, 200, ""); }
+  else if (IS("/api/quit")) quit(q);
   else if (IS("/api/settings")) change_settings(q);
   else if (IS("/api/key")) enter_key(q);
   else if (IS("/api/app")) enter_app(q, 0);

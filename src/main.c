@@ -19,6 +19,7 @@
 
 #define LOADER_PORT 9021
 #define LOADER_TRIES 3
+#define QUIT_SECONDS 20 /* for the platform to be told that the stream ended */
 
 #ifdef __PROSPERO__
 #include <ps5/kernel.h>
@@ -152,14 +153,32 @@ static void open_page(void) {
   if (open_browser(TILE_LINK)) notify("GoLive couldn't open its page. Open " TILE_LINK " in the PS5's browser.");
 }
 
+/* Whether the copy that has the page's port still answers. */
+static int other_copy_answers(int at) {
+  struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)at)};
+  struct timeval limit = {.tv_sec = 4};
+  static const char ask[] = "GET /alive HTTP/1.1\r\n\r\n";
+  char answer;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return 1;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof(limit));
+  int yes = !connect(fd, (struct sockaddr *)&a, sizeof(a)) && write(fd, ask, sizeof(ask) - 1) > 0 && read(fd, &answer, 1) == 1;
+  close(fd);
+  return yes;
+}
+
 int main(void) {
   char text[256];
+  int waited = 0;
   signal(SIGPIPE, SIG_IGN);
   notify("GoLive is starting.");
   load_system();
   if (web_start(port("GOLIVE_TEST_WEB", WEB_PORT), place(GOLIVE_DATA_DIR))) {
-    notify("GoLive is already running.");
-    open_page();
+    if (other_copy_answers(port("GOLIVE_TEST_WEB", WEB_PORT))) {
+      notify("GoLive is already running.");
+      open_page();
+    } else notify("An earlier copy of GoLive is stuck, so this one can't start. Restart the PS5, then send it again.");
     return 1;
   }
   open_page();
@@ -180,5 +199,13 @@ int main(void) {
     if (now.state == CAPTURE_RESTART) now.state = LIVE; /* every game switch does this */
     if (now.state != last) announce(last, &now);
     last = now.state;
+    if (!web_quit()) continue;
+    if (!waited) alarm(QUIT_SECONDS + 10); /* ends this process whatever happens */
+    if (++waited < QUIT_SECONDS * 4 && now.state != IDLE && now.state != FAILED) continue;
+    /* The effects helper ends by itself once this process is gone. */
+    notify("GoLive has quit. Send the payload again to use it.");
+    /* Returning would unload the system libraries under threads that still use
+     * them. The process could then hang, keeping the page's port. */
+    _exit(0);
   }
 }

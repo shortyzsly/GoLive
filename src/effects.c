@@ -17,17 +17,17 @@ static fx_want want;
 static fx_report report;
 static int helper = -1, listener = -1;
 
-static int any(void) { return want.on[FX_OVERLAY] || want.on[FX_WEBCAM] || want.on[FX_MIC]; }
+static int any(void) { return want.on[FX_WEBCAM] || want.on[FX_MIC]; } /* the overlay needs the webcam */
 
 static int tell(void) { /* with the lock held */
   struct { fx_header h; fx_want w; } m = {{FX_MAGIC, FX_WANT, sizeof(fx_want)}, want};
   return helper < 0 || send(helper, &m, sizeof(fx_header) + sizeof(fx_want), 0) != (ssize_t)(sizeof(fx_header) + sizeof(fx_want)) ? -1 : 0;
 }
 
-void effects_want(const uint8_t on[FX_COUNT]) {
+void effects_want(const fx_want *w) {
   pthread_mutex_lock(&lock);
-  if (memcmp(want.on, on, FX_COUNT)) {
-    memcpy(want.on, on, FX_COUNT);
+  if (memcmp(&want, w, sizeof(want))) {
+    want = *w;
     tell();
   }
   pthread_mutex_unlock(&lock);
@@ -38,6 +38,7 @@ void effects_status(fx_report *out) {
   *out = report;
   for (int i = 0; i < FX_COUNT; i++) {
     if (!want.on[i]) { out->state[i] = FX_OFF; out->text[i][0] = 0; }
+    else if (i == FX_OVERLAY && !want.on[FX_WEBCAM]) { out->state[i] = FX_WAITING; strcpy(out->text[i], "Shows when the webcam is on."); }
     else if (out->state[i] == FX_OFF) { out->state[i] = FX_WAITING; strcpy(out->text[i], "Getting ready."); }
   }
   pthread_mutex_unlock(&lock);

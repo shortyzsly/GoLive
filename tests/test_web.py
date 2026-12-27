@@ -35,7 +35,7 @@ class Web(unittest.TestCase):
         self.app = subprocess.Popen([str(CLI), str(self.port), self.dir], stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, env=dict(os.environ, **env))
         while (line := self.app.stdout.readline()) != "ready\n":
-            self.assertRegex(line, r"\Aeffects [01] [01] [01]\n\Z")
+            self.assertRegex(line, r"\Aeffects [01] [01] [01] at \d size \d color \w{6}\n\Z")
         self.addCleanup(self.stop)
 
     def stop(self):
@@ -77,7 +77,7 @@ class Web(unittest.TestCase):
             self.assertEqual(self.ask("GET", path, host=lan)[0], 403)
             self.assertEqual(self.ask("GET", path, host=lan, Host=f"127.0.0.1:{self.port}")[0], 403)
         for path in ("live", "stop", "settings", "key", "login", "login/cancel", "disconnect", "app", "app/remove",
-                     "remote/start", "remote/cancel", "remote/stop"):
+                     "remote/start", "remote/cancel", "remote/stop", "quit"):
             self.assertEqual(self.ask("POST", "/api/" + path, host=lan, Host=f"127.0.0.1:{self.port}")[0], 403)
 
     def test_other_web_pages_cannot_use_the_controls(self):
@@ -268,6 +268,34 @@ class Web(unittest.TestCase):
         self.assertIn("effects 1 0 1", self.stop())
         self.start()
         self.assertEqual(effects(), {"overlay": "waiting", "webcam": "off", "mic": "problem"}, "kept after a restart")
+
+    def test_frame_color_and_webcam_place(self):
+        look = lambda: self.status()["look"]
+        first = {"corner": 2, "size": 2, "color": "ffb547"}
+        self.assertEqual(look(), first)
+        for bad in ({"corner": 4}, {"corner": -1}, {"size": 3}, {"color": "red"}, {"color": "12345g"}, {"color": "1234567"}):
+            self.post("/api/settings", **bad)
+            self.assertEqual(look(), first, bad)
+        self.post("/api/settings", corner=1, size=0, color="3D7BFF")
+        want = {"corner": 1, "size": 0, "color": "3d7bff"}
+        self.assertEqual(look(), want)
+        self.assertIn("at 1 size 0 color 3d7bff", self.stop())
+        self.start()
+        self.assertEqual(look(), want, "kept after a restart")
+
+    def test_quit(self):
+        self.post("/api/settings", webcam=1, overlay=1)
+        self.post("/api/key", platform="twitch", key=KEY)
+        self.post("/api/live", platform="twitch")
+        self.post("/api/quit")
+        self.assertEqual(self.status()["state"], "failed", "the stream was stopped")
+        self.post("/api/live", 409, platform="twitch")
+        self.post("/api/settings", mic=1)
+        self.output = self.app.communicate(timeout=5)[0]
+        self.assertEqual(self.app.returncode, 0)
+        self.assertEqual([l[:13] for l in self.output.splitlines() if l.startswith("effects")][-1], "effects 0 0 0", "and stays off")
+        self.start()
+        self.assertEqual({k: v["state"] != "off" for k, v in self.status()["effects"].items()}, {"overlay": True, "webcam": True, "mic": True}, "as they were set")
 
     def test_saved_key_survives_a_restart(self):
         self.post("/api/key", platform="kick", key=KEY, url="rtmps://live.example")

@@ -8,5 +8,7 @@
 /* Loads the settings in `dir` and starts serving. -1 when the port is taken,
  * which means GoLive is already running. */
 int web_start(int port, const char *dir);
+/* Whether someone chose Quit. The stream is already stopping and the effects are off. */
+int web_quit(void);
 
 #endif

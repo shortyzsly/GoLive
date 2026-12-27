@@ -38,7 +38,12 @@ int account_revoke(platform p, const app_ids *app, const account *a) { printf("r
 
 int effects_start(void) { return 0; }
 static uint8_t effects[FX_COUNT];
-void effects_want(const uint8_t on[FX_COUNT]) { memcpy(effects, on, FX_COUNT); printf("effects %d %d %d\n", on[FX_OVERLAY], on[FX_WEBCAM], on[FX_MIC]); fflush(stdout); }
+void effects_want(const fx_want *w) {
+  memcpy(effects, w->on, FX_COUNT);
+  printf("effects %d %d %d at %d size %d color %02x%02x%02x\n", w->on[FX_OVERLAY], w->on[FX_WEBCAM], w->on[FX_MIC], w->look.corner, w->look.size,
+         w->look.color[0], w->look.color[1], w->look.color[2]);
+  fflush(stdout);
+}
 void effects_status(fx_report *out) {
   memset(out, 0, sizeof(*out));
   for (int i = 0; i < FX_COUNT; i++) if (effects[i]) out->state[i] = (uint8_t)(FX_WAITING + i); /* one of each */
@@ -49,5 +54,7 @@ int main(int argc, char **argv) {
   (void)argc;
   if (web_start(atoi(argv[1]), argv[2])) { puts("busy"); return 3; }
   puts("ready"); fflush(stdout);
-  for (;;) pause();
+  while (!web_quit()) usleep(50000);
+  usleep(300000);
+  puts("quit");
 }

@@ -48,7 +48,8 @@ int main(void) {
 
   assert(store_load(dir, &s) == 1);
   assert(s.height == 1080 && s.yt_privacy == YT_UNLISTED && !s.yt_kids);
-  assert(!s.overlay && !s.webcam && !s.mic); /* nothing is on until someone turns it on */
+  assert(!s.overlay && !s.webcam && !s.mic);
+  assert(s.look.corner == FX_BOTTOM_LEFT && s.look.size == FX_LARGE && s.look.color[0] == 0xff && s.look.color[2] == 0x47); /* nothing is on until someone turns it on */
   assert(s.accounts[TWITCH].kbps == 6000 && s.accounts[YOUTUBE].kbps == 8000 && s.accounts[KICK].kbps == 8000);
 
   strcpy(s.accounts[TWITCH].key, "live_a=b=c");
@@ -56,6 +57,7 @@ int main(void) {
   strcpy(s.accounts[YOUTUBE].name, "Sam \xe2\x98\x83");
   s.accounts[YOUTUBE].expires = 1800000000;
   s.height = 720; s.yt_privacy = YT_PRIVATE; s.yt_kids = 1; s.webcam = s.mic = 1;
+  s.look = (fx_look){FX_TOP_RIGHT, FX_SMALL, {1, 0x20, 0xff}};
   assert(!store_save(dir, &s) && !store_load(dir, &t));
   assert(!memcmp(&s, &t, sizeof(s)));
   assert(!stat(path, &st) && (st.st_mode & 0777) == 0600);
@@ -121,8 +123,9 @@ int main(void) {
   assert(f && fwrite("golive 1\n\0\0\0\n", 1, 13, f) == 13 && !fclose(f));
   assert(store_load(dir, &t) == 1);
   /* Out-of-range numbers are pulled back to safe ones. */
-  put("golive 1\nheight=99\ntwitch.kbps=90000\nkick.kbps=-4\nyoutube.privacy=9\nfuture=1\nend\n");
+  put("golive 1\nheight=99\ntwitch.kbps=90000\nkick.kbps=-4\nyoutube.privacy=9\ncorner=7\nsize=-1\ncolor=ff00\ncolor=12xx56\nfuture=1\nend\n");
   assert(!store_load(dir, &t));
+  assert(t.look.corner < FX_CORNERS && t.look.size < FX_SIZES && t.look.color[0] == 0xff && t.look.color[2] == 0x47);
   assert(t.height == 1080 && t.accounts[TWITCH].kbps == 6000 && t.accounts[KICK].kbps == 1000);
   assert(t.yt_privacy == YT_UNLISTED);
 
