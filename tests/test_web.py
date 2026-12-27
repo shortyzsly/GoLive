@@ -75,7 +75,8 @@ class Web(unittest.TestCase):
             self.assertEqual(self.ask("GET", path)[0], 404 if path == "/qr.svg" else 200)
             self.assertEqual(self.ask("GET", path, host=lan)[0], 403)
             self.assertEqual(self.ask("GET", path, host=lan, Host=f"127.0.0.1:{self.port}")[0], 403)
-        for path in ("live", "stop", "settings", "key", "login", "login/cancel", "disconnect", "app", "app/remove"):
+        for path in ("live", "stop", "settings", "key", "login", "login/cancel", "disconnect", "app", "app/remove",
+                     "remote/start", "remote/cancel", "remote/stop"):
             self.assertEqual(self.ask("POST", "/api/" + path, host=lan, Host=f"127.0.0.1:{self.port}")[0], 403)
 
     def test_other_web_pages_cannot_use_the_controls(self):
@@ -85,6 +86,98 @@ class Web(unittest.TestCase):
         self.assertEqual(self.ask("POST", "/api/stop", Origin="http://evil.example")[0], 403)
         self.assertEqual(self.ask("POST", "/api/stop", Origin="null")[0], 403)
         self.assertEqual(self.ask("POST", "/api/stop", Origin=f"http://127.0.0.1:{self.port}")[0], 200)
+
+    # Remote control
+
+    def pair(self):
+        """Pairs a device and returns its cookie."""
+        self.post("/api/remote/start")
+        code = self.status()["remote"]["code"]
+        self.assertEqual(self.ask("POST", "/pair", {"code": code}, host=lan_address(), X_GoLive="")[0], 303)
+        return self.last.getheader("Set-Cookie").split(";")[0]
+
+    def test_remote_control_is_off_until_paired(self):
+        lan = lan_address()
+        code, page = self.ask("GET", "/", host=lan)
+        self.assertEqual(code, 403)
+        self.assertIn("Remote control is off", page)
+        self.assertEqual(self.ask("POST", "/pair", {"code": ""}, host=lan)[0], 403)
+        self.post("/api/remote/start")
+        r = self.status()["remote"]
+        self.assertEqual((r["here"], r["paired"], r["url"]), (False, 0, f"http://{lan}:{self.port}"))
+        self.assertRegex(r["code"], r"\A[a-z2-7]{8}\Z")
+        code, page = self.ask("GET", "/", host=lan)
+        self.assertEqual(code, 200)
+        self.assertIn('name="code"', page)
+        self.assertNotIn(r["code"], page)
+        self.assertEqual(self.ask("GET", "/", host=lan, Host=f"evil.example:{self.port}")[0], 403)
+        self.assertEqual(self.ask("GET", "/api/status", host=lan)[0], 403)
+        code, page = self.ask("POST", "/pair", {"code": "wrong"}, host=lan, X_GoLive="")
+        self.assertEqual(code, 400)
+        self.assertIn('role="alert"', page)
+        typed = r["code"][:4].upper() + " " + r["code"][4:]
+        self.assertEqual(self.ask("POST", "/pair", {"code": typed}, host=lan, X_GoLive="")[0], 303)
+        cookie = self.last.getheader("Set-Cookie")
+        self.assertRegex(cookie, r"\Agolive=[a-z2-7]{32}; ")
+        self.assertTrue("HttpOnly" in cookie and "SameSite=Strict" in cookie)
+        self.assertEqual(self.ask("POST", "/pair", {"code": r["code"]}, host=lan, X_GoLive="")[0], 403, "a code works once")
+        r = self.status()["remote"]
+        self.assertEqual((r["code"], r["paired"]), ("", 1))
+        self.assertNotIn(cookie[7:39], self.stop())
+
+    def test_paired_device_has_the_controls(self):
+        lan, cookie = lan_address(), self.pair()
+        remote = lambda method, path, form=None, **h: self.ask(method, path, form, host=lan, **{"Cookie": "other=1; " + cookie, **h})
+        self.assertIn("How to stream", remote("GET", "/")[1])
+        self.assertEqual(remote("POST", "/api/key", {"platform": "twitch", "key": KEY}, Origin=f"http://{lan}:{self.port}")[0], 200)
+        self.assertEqual(remote("POST", "/api/live", {"platform": "twitch"})[0], 200)
+        self.post("/api/remote/start")
+        code, body = remote("GET", "/api/status")
+        s = json.loads(body)
+        self.assertEqual((code, s["state"]), (200, "live"))
+        self.assertEqual((s["remote"]["here"], s["remote"]["code"], s["remote"]["url"]), (True, "", ""), "only the PS5 shows codes")
+        self.assertNotIn("SECRET", body)
+        # Not for other web pages, and it can't let more devices in.
+        self.assertEqual(remote("POST", "/api/stop", Origin="http://evil.example")[0], 403)
+        self.assertEqual(remote("POST", "/api/stop", Origin=f"http://{lan}:8080")[0], 403)
+        self.assertEqual(remote("POST", "/api/stop", X_GoLive="")[0], 403)
+        self.assertEqual(remote("GET", "/api/status", Host=f"evil.example:{self.port}")[0], 403)
+        for path in ("start", "cancel", "stop"):
+            self.assertEqual(remote("POST", "/api/remote/" + path)[0], 403)
+        for fake in ("golive=", "golive", "golive=" + "a" * 32, cookie[:-1], cookie + "a", "x" + cookie):
+            self.assertEqual(remote("GET", "/api/status", Cookie=fake)[0], 403, fake)
+        # Cancelling a code keeps paired devices. Disconnecting ends them all.
+        self.post("/api/remote/cancel")
+        self.assertEqual(remote("GET", "/api/status")[0], 200)
+        self.post("/api/remote/stop")
+        self.assertEqual(remote("GET", "/api/status")[0], 403)
+        self.assertEqual(self.status()["remote"]["paired"], 0)
+
+    def test_pairing_codes_end(self):
+        lan = lan_address()
+        used = lambda code: self.ask("POST", "/pair", {"code": code}, host=lan, X_GoLive="")[0]
+        self.post("/api/remote/start")
+        code = self.status()["remote"]["code"]
+        self.assertEqual([used("aaaaaaaa") for _ in range(5)], [400] * 4 + [403], "five tries")
+        self.assertEqual(used(code), 403)
+        self.assertEqual(self.status()["remote"]["code"], "")
+        for end in ("cancel", "stop"):
+            self.post("/api/remote/start")
+            code = self.status()["remote"]["code"]
+            self.post("/api/remote/" + end)
+            self.assertEqual(used(code), 403)
+        cookie = self.pair()
+        self.stop()
+        self.start(GOLIVE_TEST_CODE_SECONDS="1")
+        self.assertEqual(self.ask("GET", "/api/status", host=lan, Cookie=cookie)[0], 403, "a restart forgets devices")
+        self.post("/api/remote/start")
+        code = self.status()["remote"]["code"]
+        time.sleep(1.2)
+        self.assertEqual((used(code), self.status()["remote"]["code"]), (403, ""))
+
+    def test_only_the_newest_devices_stay_paired(self):
+        cookies = [self.pair() for _ in range(5)]
+        self.assertEqual([self.ask("GET", "/api/status", host=lan_address(), Cookie=c)[0] for c in cookies], [403] + [200] * 4)
 
     def raw(self, data, wait=0):
         with socket.create_connection(("127.0.0.1", self.port), timeout=10) as s:

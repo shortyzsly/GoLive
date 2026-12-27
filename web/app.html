@@ -51,6 +51,30 @@
   .problem { color: #ffb4a8; }
   .problem:empty { display: none; }
   [hidden] { display: none !important; }
+  /* Smaller screens, when controlled from another device. */
+  @media (max-width: 1150px) {
+    html { font-size: 17px; }
+    body { padding: 20px 16px; }
+    header { display: block; margin-bottom: 18px; min-height: 0; }
+    h1 { font-size: 30px; }
+    h2 { margin: 24px 0 10px; font-size: 21px; }
+    #state { font-size: 18px; }
+    .row { flex-wrap: wrap; min-height: 0; padding: 14px 16px; }
+    .who { flex: 1 0 200px; }
+    .who strong { font-size: 21px; }
+    .row > .rate { margin: 8px 0; }
+    .rate span { min-width: 110px; }
+    button, .rate button { min-height: 48px; min-width: 48px; }
+    .actions { flex: 1 0 260px; width: auto; }
+    .actions button { margin: 0 0 0 10px; }
+    #settings button, .buttons button { margin: 0 10px 10px 0; }
+    #box { padding: 22px 20px; }
+    #box h2 { font-size: 23px; }
+    #scan, .buttons { flex-wrap: wrap; }
+    #qr { width: 240px; height: 240px; margin: 0 20px 12px 0; }
+    #code { font-size: 34px; }
+    input { height: 48px; }
+  }
 </style>
 </head>
 <body>
@@ -74,6 +98,7 @@
       <button id="kids"></button>
       <button id="apptwitch"></button>
       <button id="appyoutube"></button>
+      <button id="remote"></button>
     </div>
   </main>
 </div>
@@ -94,6 +119,7 @@
       <button id="save" class="go">Save</button>
       <button id="phone">Use my phone instead</button>
       <button id="remove">Remove app ID</button>
+      <button id="unpair">Disconnect all devices</button>
       <button id="again" class="go">Get a new code</button>
       <button id="close">Cancel</button>
     </div>
@@ -186,11 +212,11 @@ async function scan(p, way, from) {
 }
 function close() {
   if (!panel) return;
-  const waiting = !typed(panel);
+  const waiting = !typed(panel), remote = panel.mode === 'remote';
   panel = null;
   $('panel').hidden = true;
   $('key').value = '';
-  if (waiting) send('login/cancel');
+  if (waiting) send(remote ? 'remote/cancel' : 'login/cancel');
   if (back) back.focus();
   settle();
 }
@@ -208,7 +234,13 @@ press($('close'), close);
 press($('phone'), () => scan(panel.platform, panel.mode === 'apptype' ? 'app' : 'phone'));
 press($('remove'), async () => { if (await send('app/remove', { platform: panel.platform })) close(); });
 ['twitch', 'youtube'].forEach(p => press($('app' + p), () => open({ platform: p, mode: 'apptype' }, $('app' + p))));
-press($('again'), () => scan(panel.platform, panel.mode));
+press($('again'), () => panel.mode === 'remote' ? pair() : scan(panel.platform, panel.mode));
+async function pair(from) {
+  open({ mode: 'remote', paired: s.remote.paired }, from);
+  if (await send('remote/start') && panel) { panel.ready = true; draw(); }
+}
+press($('remote'), () => pair($('remote')));
+press($('unpair'), async () => { if (await send('remote/stop')) close(); });
 $('typed').addEventListener('submit', e => { e.preventDefault(); save(); });
 
 function time(n) {
@@ -256,18 +288,36 @@ function draw() {
     $('app' + p).textContent = names[p] + ' QR login: ' + (s.accounts[p].login ? 'Ready' : 'Set up');
     able($('app' + p), !busy);
   });
+  const devices = Math.min(s.remote.paired, 4);
+  $('remote').textContent = 'Remote control: ' + (devices ? devices + (devices === 1 ? ' device' : ' devices') : 'Off');
+  $('remote').hidden = s.remote.here;
   if (panel) drawPanel();
   settle();
 }
+function drawRemote() {
+  const r = s.remote, over = panel.ready && !r.code;
+  if (r.paired > panel.paired) { close(); return; }
+  $('title').textContent = 'Control GoLive from another device';
+  ['typed', 'save', 'phone', 'help', 'remove', 'qr'].forEach(id => { $(id).hidden = true; });
+  $('unpair').hidden = !r.paired;
+  $('scan').hidden = over;
+  $('again').hidden = !over;
+  $('how').textContent = r.code ? 'On a computer, phone or tablet on the same network, open ' + r.url + ' in a browser and enter this code:' : 'Getting a code…';
+  $('code').textContent = r.code.slice(0, 4).toUpperCase() + ' ' + r.code.slice(4).toUpperCase();
+  if (over) $('problem').textContent = 'That code has ended.';
+}
 function drawPanel() {
+  if (panel.mode === 'remote') { drawRemote(); return; }
+  $('unpair').hidden = true;
   const l = s.login, name = names[panel.platform], typing = typed(panel), app = panel.mode === 'apptype' || panel.mode === 'app';
   const mine = l.platform === panel.platform && l.kind === panel.mode;
   if (!typing && mine && l.state === 'done') { close(); return; }
   const waiting = mine && l.state === 'waiting', over = mine && l.state !== 'waiting' && l.state !== 'none';
   $('title').textContent = app ? 'Set up ' + name + ' QR login' : typing ? 'Enter your ' + name + ' stream key' : 'Connect ' + name;
   $('typed').hidden = $('save').hidden = $('phone').hidden = !typing;
-  $('help').hidden = panel.mode !== 'apptype';
+  $('help').hidden = panel.mode !== 'apptype' && !(typing && s.remote.here);
   $('help').textContent = 'To connect your account instead of using a stream key, enter the details of an app you register with ' + (panel.platform === 'twitch' ? 'Twitch' : 'Google') + '. It’s free. Choose “Use my phone instead” to see the steps. They’re encrypted when saved on this PS5.';
+  if (panel.mode === 'type') $('help').textContent = 'Only do this on a network you trust. The key is encrypted when saved on the PS5, but not on its way there.';
   $('remove').hidden = panel.mode !== 'apptype' || !s.accounts[panel.platform].login;
   $('urlpart').hidden = !app && panel.platform !== 'kick';
   $('keypart').hidden = app && panel.platform === 'twitch';
@@ -325,6 +375,7 @@ document.addEventListener('keydown', e => {
 async function refresh() {
   try {
     const r = await fetch('/api/status');
+    if (r.status === 403) { location.reload(); return; } /* no longer paired */
     s = await r.json();
     offline = false;
   } catch (e) { offline = true; }

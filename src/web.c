@@ -8,7 +8,9 @@
 #include "session.h"
 #include "thread.h"
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
+#include <mbedtls/constant_time.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdarg.h>
@@ -23,7 +25,11 @@
 #define MAX_BODY 8192
 #define REQUEST_MS 5000
 #define CODE_SECONDS 600
-#define PHONE_CONNECTIONS 4
+#define REMOTE_CONNECTIONS 12
+#define DEVICES 4 /* paired at once; a new one replaces the oldest */
+#define PAIR_CODE 8
+#define PAIR_TRIES 5
+#define TOKEN 32
 
 typedef struct {
   int fd, console;                    /* console: came from this PS5 */
@@ -44,6 +50,10 @@ static struct {
   enum { BY_ACCOUNT, BY_PHONE, APP_BY_PHONE } way;
   char url[256], user_code[32], code[33];
   int64_t code_ends;
+  /* remote control: off unless a code is showing or a device is paired */
+  char pair_code[PAIR_CODE + 1], tokens[DEVICES][TOKEN + 1];
+  int pair_tries, paired;             /* devices paired since the last disconnect */
+  int64_t pair_ends;
 } W = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
 static const char *const labels[] = {[TWITCH] = "Twitch", [YOUTUBE] = "YouTube", [KICK] = "Kick"};
@@ -303,6 +313,14 @@ static int code_seconds(void) {
   return CODE_SECONDS;
 }
 
+/* `out` holds n + 1. */
+static void random_letters(char *out, int n) {
+  static const char letters[] = "abcdefghijklmnopqrstuvwxyz234567"; /* 32, so every byte is fair */
+  arc4random_buf(out, (size_t)n);
+  for (int i = 0; i < n; i++) out[i] = letters[out[i] & 31];
+  out[n] = 0;
+}
+
 static void start_login(const request *q) {
   platform p;
   char way[16], address[INET_ADDRSTRLEN];
@@ -320,11 +338,7 @@ static void start_login(const request *q) {
   W.way = app ? APP_BY_PHONE : phone ? BY_PHONE : BY_ACCOUNT;
   int id = W.login_id;
   if (phone) {
-    static const char letters[] = "abcdefghijklmnopqrstuvwxyz234567"; /* 32, so every byte is fair */
-    uint8_t random[32];
-    arc4random_buf(random, sizeof(random));
-    for (int i = 0; i < 32; i++) W.code[i] = letters[random[i] & 31];
-    W.code[32] = 0;
+    random_letters(W.code, 32);
     W.code_ends = now_ms() + (int64_t)code_seconds() * 1000;
     snprintf(W.url, sizeof(W.url), "http://%s:%d/k/%s", address, W.port, W.code);
   }
@@ -335,6 +349,47 @@ static void start_login(const request *q) {
     unlock();
   }
   say(q, 200, "");
+}
+
+/* ---- remote control ---- */
+
+/* With the lock held. Is a code showing on the PS5? */
+static int pairing(void) {
+  if (*W.pair_code && now_ms() >= W.pair_ends) *W.pair_code = 0;
+  return *W.pair_code != 0;
+}
+
+static void start_pairing(const request *q) {
+  char address[INET_ADDRSTRLEN];
+  if (home_address(address, sizeof(address))) { say(q, 409, "The PS5 isn't connected to a network."); return; }
+  lock();
+  random_letters(W.pair_code, PAIR_CODE);
+  W.pair_tries = 0;
+  W.pair_ends = now_ms() + (int64_t)code_seconds() * 1000;
+  unlock();
+  say(q, 200, "");
+}
+
+static void end_pairing(const request *q, int devices_too) {
+  lock();
+  *W.pair_code = 0;
+  if (devices_too) { memset(W.tokens, 0, sizeof(W.tokens)); W.paired = 0; }
+  unlock();
+  say(q, 200, "");
+}
+
+static int is_paired(const request *q) {
+  char cookies[2048], *rest = cookies;
+  int found = 0;
+  if (header(q, "Cookie", cookies, sizeof(cookies))) return 0;
+  for (char *c; (c = strsep(&rest, ";"));) {
+    c += strspn(c, " ");
+    if (strncmp(c, "golive=", 7) || strlen(c + 7) != TOKEN) continue;
+    lock();
+    for (int i = 0; i < DEVICES; i++) found |= *W.tokens[i] && !mbedtls_ct_memcmp(W.tokens[i], c + 7, TOKEN);
+    unlock();
+  }
+  return found;
 }
 
 /* ---- console pages ---- */
@@ -379,8 +434,13 @@ static void status_page(const request *q) {
   add_string(&t, "url", W.url);
   add(&t, ",");
   add_string(&t, "code", W.user_code);
+  /* Only the PS5's own screen shows a pairing code. */
+  char address[INET_ADDRSTRLEN], url[64] = "";
+  int show = q->console && pairing();
+  if (show && !home_address(address, sizeof(address))) snprintf(url, sizeof(url), "http://%s:%d", address, W.port);
+  add(&t, "},\"remote\":{\"here\":%s,\"paired\":%d,\"code\":\"%s\",\"url\":\"%s\"}}", q->console ? "false" : "true", W.paired,
+      show ? W.pair_code : "", url);
   unlock();
-  add(&t, "}}");
   reply(q, 200, "application/json", t.b, t.n);
 }
 
@@ -561,18 +621,64 @@ static void phone_page(const request *q) {
   phone_html(q, problem ? 400 : 200, name, body);
 }
 
+/* What an unpaired device gets: a place for the code, or why there is none. */
+static void pair_page(const request *q) {
+  char typed[64], code[PAIR_CODE + 1] = "", token[TOKEN + 1] = "", body[1024];
+  int post = !strcmp(q->method, "POST"), n = 0;
+  if (post && !field(q, "code", typed, sizeof(typed)))
+    for (const char *c = typed; *c; c++)
+      if (isalnum((unsigned char)*c)) { if (n < PAIR_CODE) code[n] = (char)tolower((unsigned char)*c); n++; }
+  lock();
+  if (pairing() && post) {
+    if (n == PAIR_CODE && !mbedtls_ct_memcmp(code, W.pair_code, PAIR_CODE)) {
+      random_letters(token, TOKEN);
+      strcpy(W.tokens[W.paired++ % DEVICES], token);
+      *W.pair_code = 0;
+    } else if (++W.pair_tries >= PAIR_TRIES) *W.pair_code = 0;
+  }
+  int open = pairing();
+  unlock();
+  if (*token) {
+    char head[256];
+    int len = snprintf(head, sizeof(head), "HTTP/1.1 303 See Other\r\nLocation: /\r\nSet-Cookie: golive=%s; Path=/; HttpOnly; SameSite=Strict\r\n"
+                       "Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", token);
+    send_all(q->fd, head, (size_t)len);
+    return;
+  }
+  if (!open) {
+    phone_html(q, 403, "a device", "<h1>Remote control is off</h1><p>On the PS5, open GoLive and choose <strong>Remote control</strong>. "
+                                   "Then load this page again and enter the code it shows.</p>");
+    return;
+  }
+  snprintf(body, sizeof(body),
+           "<h1>Control GoLive from this device</h1>"
+           "<p>Only do this on a network you trust. The connection to the PS5 isn't encrypted.</p>"
+           "%s<form method=\"post\" action=\"/pair\" autocomplete=\"off\">"
+           "<label for=\"code\">Code shown on the PS5</label><input id=\"code\" name=\"code\" type=\"text\" required autofocus "
+           "autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\"><button>Connect</button></form>",
+           post ? "<p role=\"alert\">That code isn't right. Check it on the PS5 and try again.</p>" : "");
+  phone_html(q, post ? 400 : 200, "a device", body);
+}
+
 /* ---- routing ---- */
 
-/* The page itself, not another device or another web page open on the console. */
+/* Opened by its own address, not through a name that another web page controls. */
+static int right_host(const request *q, char want[64]) {
+  char host[64], address[INET_ADDRSTRLEN] = "127.0.0.1";
+  struct sockaddr_in a;
+  socklen_t len = sizeof(a);
+  if (!q->console && (getsockname(q->fd, (struct sockaddr *)&a, &len) || !inet_ntop(AF_INET, &a.sin_addr, address, sizeof(address)))) return 0;
+  snprintf(want, 64, "http://%s:%d", address, W.port);
+  return !header(q, "Host", host, sizeof(host)) && !strcmp(host, want + 7);
+}
+
+/* The page itself, on the console or a paired device, not another web page open there. */
 static int allowed(const request *q) {
-  char host[64], want[64], value[96];
-  if (!q->console || header(q, "Host", host, sizeof(host))) return 0;
-  snprintf(want, sizeof(want), "127.0.0.1:%d", W.port);
-  if (strcmp(host, want)) return 0;
+  char want[64], value[96];
+  if (!right_host(q, want) || (!q->console && !is_paired(q))) return 0;
   if (!strcmp(q->method, "GET")) return 1;
   if (header(q, "X-GoLive", value, sizeof(value)) || strcmp(value, "1")) return 0;
   if (!strstr(q->head, "\nOrigin:") && !strstr(q->head, "\norigin:")) return 1;
-  snprintf(want, sizeof(want), "http://127.0.0.1:%d", W.port);
   return !header(q, "Origin", value, sizeof(value)) && !strcmp(value, want);
 }
 
@@ -581,8 +687,15 @@ static void route(request *q) {
   if (!get && strcmp(q->method, "POST")) { say(q, 405, "Not supported."); return; }
   q->path[strcspn(q->path, "?")] = 0;
   if (!strncmp(q->path, "/k/", 3)) { phone_page(q); return; }
-  if (!allowed(q)) { say(q, 403, "Open GoLive on the PS5 itself."); return; }
 #define IS(s) (!strcmp(q->path, s))
+  if (!allowed(q)) {
+    char want[64];
+    if (!q->console && right_host(q, want) && (get ? IS("/") : IS("/pair"))) pair_page(q);
+    else say(q, 403, "Open GoLive on the PS5 itself, or pair this device there.");
+    return;
+  }
+  /* A paired device can't let others in. */
+  if (!q->console && !strncmp(q->path, "/api/remote/", 12)) { say(q, 403, "Do this on the PS5."); return; }
   if (get) {
     if (IS("/")) reply(q, 200, "text/html; charset=utf-8", (const char *)app_page, app_page_len);
     else if (IS("/api/status")) status_page(q);
@@ -597,6 +710,9 @@ static void route(request *q) {
   else if (IS("/api/login")) start_login(q);
   else if (IS("/api/login/cancel")) { lock(); end_login(NO_LOGIN); unlock(); say(q, 200, ""); }
   else if (IS("/api/disconnect")) disconnect(q);
+  else if (IS("/api/remote/start")) start_pairing(q);
+  else if (IS("/api/remote/cancel")) end_pairing(q, 0);
+  else if (IS("/api/remote/stop")) end_pairing(q, 1);
   else say(q, 404, "Not found.");
 #undef IS
 }
@@ -628,7 +744,7 @@ static void *accept_thread(void *arg) {
     int console = from.sin_addr.s_addr == htonl(INADDR_LOOPBACK);
     /* Other devices cannot use up the connections the console needs. */
     lock();
-    int full = !console && W.phones >= PHONE_CONNECTIONS;
+    int full = !console && W.phones >= REMOTE_CONNECTIONS;
     if (!console && !full) W.phones++;
     unlock();
     struct timeval limit = {.tv_sec = REQUEST_MS / 1000};

@@ -52,6 +52,15 @@ Stream keys work without this. To connect by scanning a QR code instead, registe
 
 While your Google app is in testing, logins end after 7 days and you connect again.
 
+## Control it from another device
+
+1. On the PS5, open GoLive and choose **Remote control**. It shows a web address and a code.
+2. On a computer, phone or tablet on the same network, open that address in a browser and enter the code.
+
+That device then has the same controls as the PS5. Each code works once and ends after 10 minutes or 5 wrong tries. Up to 4 devices stay paired until you choose **Remote control**, then **Disconnect all devices**, or GoLive restarts.
+
+The connection isn't encrypted. Someone able to watch your network's traffic could take over the controls or see a key you type, so use it only on a network you trust.
+
 ## Good to know
 
 - One platform at a time, in 720p60 or 1080p60. No microphone, camera, overlays or chat.
@@ -67,7 +76,7 @@ While your Google app is in testing, logins end after 7 days and you connect aga
 - It looks at the firmware version in memory, only to choose the capture settings. It doesn't save, log, show or send it.
 - It checks whether the open app is a game or one of the PS5's own apps, only to know when to start. It doesn't save, log, show or send which one.
 - It connects only to the platform you choose. There is no GoLive server, and no analytics.
-- Only the PS5 itself can use the app page. A phone can open only the one-time key page.
+- Only the PS5 itself can use the app page, unless you pair another device with a code from the PS5's screen. Unpaired devices can open only a one-time key page. Saved keys and logins are never shown on any page.
 - Every connection to a platform is encrypted, and its certificate is checked.
 - The `.elf` holds no accounts, keys or app IDs. Everyone enters their own.
 - Stream keys, logins and app IDs are saved in `/data/golive/` on the console. They're encrypted (AES-256-GCM) with a random key made on your console the first time it saves something, and kept in `/data/golive.key`. A copy of the `golive` folder can't be read without that key. Other homebrew running on the same console can read both files, so this doesn't protect you from software you don't trust. **Disconnect** deletes that platform's key or login. **Remove app ID**, under its QR login setting, deletes the app ID.

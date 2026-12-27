@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
- * The app page for the console and the one-time key page for a phone. */
+ * The app page for the console and paired devices, and the one-time key page for a phone. */
 #ifndef GOLIVE_WEB_H
 #define GOLIVE_WEB_H
 
