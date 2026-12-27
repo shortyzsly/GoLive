@@ -274,7 +274,7 @@ press($('remove'), async () => { if (await send('app/remove', { platform: panel.
 ['twitch', 'youtube'].forEach(p => press($('app' + p), () => open({ platform: p, mode: 'apptype' }, $('app' + p))));
 press($('again'), () => panel.mode === 'remote' ? pair() : scan(panel.platform, panel.mode));
 async function pair(from) {
-  open({ mode: 'remote', paired: s.remote.paired }, from);
+  open({ mode: 'remote', pairings: s.remote.pairings }, from);
   if (await send('remote/start') && panel) { panel.ready = true; draw(); }
 }
 press($('remote'), () => pair($('remote')));
@@ -339,7 +339,7 @@ function draw() {
   $('color').append(make('i'));
   $('color').lastChild.style.background = '#' + s.look.color;
   $('effects').textContent = Object.keys(effects).filter(e => s.effects[e].text).map(e => effects[e] + ': ' + s.effects[e].text).join('\n');
-  const devices = Math.min(s.remote.paired, 4);
+  const devices = s.remote.paired;
   $('remote').textContent = 'Remote control: ' + (devices ? devices + (devices === 1 ? ' device' : ' devices') : 'Off');
   $('remote').hidden = s.remote.here;
   if (panel) drawPanel();
@@ -347,7 +347,7 @@ function draw() {
 }
 function drawRemote() {
   const r = s.remote, over = panel.ready && !r.code;
-  if (r.paired > panel.paired) { close(); return; }
+  if (r.pairings > panel.pairings) { close(); return; }
   $('title').textContent = 'Control GoLive from another device';
   ['typed', 'save', 'phone', 'help', 'remove', 'qr'].forEach(id => { $(id).hidden = true; });
   $('unpair').hidden = !r.paired;

@@ -100,9 +100,11 @@ They're drawn by a small program loaded into the PS5's own interface. If that in
 ## Control it from another device
 
 1. On the PS5, open GoLive and choose **Remote control**. It shows a web address and a code.
-2. On a computer, phone or tablet on the same network, open that address in a browser and enter the code.
+2. On a computer, phone or tablet on the same network, open that address in a browser and enter the code. Leave **Remember this device** on to skip this next time.
 
-That device then has the same controls as the PS5. Each code works once and ends after 10 minutes or 5 wrong tries. Up to 4 devices stay paired until you choose **Remote control**, then **Disconnect all devices**, or GoLive restarts.
+That device then has the same controls as the PS5. Each code works once and ends after 10 minutes or 5 wrong tries. Up to 4 devices can be paired, and a fifth replaces the oldest. **Remote control**, then **Disconnect all devices**, removes them all.
+
+A remembered device reconnects by itself after the PS5 or GoLive restarts, until it goes unused for 90 days. GoLive saves only a hash of its pairing. The PS5 has to keep the same address on your network, so reserve one in your router if it changes. A device you don't remember is paired until GoLive restarts.
 
 The connection isn't encrypted. Someone able to watch your network's traffic could take over the controls or see a key you type, so use it only on a network you trust.
 

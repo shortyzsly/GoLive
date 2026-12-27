@@ -58,6 +58,8 @@ int main(void) {
   s.accounts[YOUTUBE].expires = 1800000000;
   s.height = 720; s.yt_privacy = YT_PRIVATE; s.yt_kids = 1; s.webcam = s.mic = 1;
   s.look = (fx_look){FX_TOP_RIGHT, FX_SMALL, {1, 0x20, 0xff}};
+  s.devices[0] = (device){.hash = {0xab, 0, 0xff}, .used = 1798000000, .kind = REMEMBERED};
+  s.devices[1] = (device){.hash = {1, 2, 3}, .used = 5, .kind = REMEMBERED};
   assert(!store_save(dir, &s) && !store_load(dir, &t));
   assert(!memcmp(&s, &t, sizeof(s)));
   assert(!stat(path, &st) && (st.st_mode & 0777) == 0600);
@@ -123,9 +125,10 @@ int main(void) {
   assert(f && fwrite("golive 1\n\0\0\0\n", 1, 13, f) == 13 && !fclose(f));
   assert(store_load(dir, &t) == 1);
   /* Out-of-range numbers are pulled back to safe ones. */
-  put("golive 1\nheight=99\ntwitch.kbps=90000\nkick.kbps=-4\nyoutube.privacy=9\ncorner=7\nsize=-1\ncolor=ff00\ncolor=12xx56\nfuture=1\nend\n");
+  put("golive 1\nheight=99\ntwitch.kbps=90000\nkick.kbps=-4\nyoutube.privacy=9\ncorner=7\nsize=-1\ncolor=ff00\ncolor=12xx56\ndevice=00ff 5\ndevice=\nfuture=1\nend\n");
   assert(!store_load(dir, &t));
   assert(t.look.corner < FX_CORNERS && t.look.size < FX_SIZES && t.look.color[0] == 0xff && t.look.color[2] == 0x47);
+  assert(!t.devices[0].kind);
   assert(t.height == 1080 && t.accounts[TWITCH].kbps == 6000 && t.accounts[KICK].kbps == 1000);
   assert(t.yt_privacy == YT_UNLISTED);
 

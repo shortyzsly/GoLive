@@ -44,6 +44,21 @@ int clean_color(const char *in, uint8_t rgb[3]) {
   return 0;
 }
 
+/* 64 hex digits and when it was last used */
+static void read_device(settings *s, const char *in) {
+  device d = {.kind = REMEMBERED};
+  int i = 0;
+  while (i < DEVICES && s->devices[i].kind) i++;
+  if (i == DEVICES || strspn(in, "0123456789abcdef") != 64 || in[64] != ' ') return;
+  for (int k = 0; k < 32; k++) {
+    unsigned v;
+    if (sscanf(in + 2 * k, "%2x", &v) != 1) return;
+    d.hash[k] = (uint8_t)v;
+  }
+  d.used = strtoll(in + 65, NULL, 10);
+  s->devices[i] = d;
+}
+
 static int clamp(int v, int low, int high) { return v < low ? low : v > high ? high : v; }
 
 static void read_line(settings *s, char *line) {
@@ -61,6 +76,7 @@ static void read_line(settings *s, char *line) {
   if (!strcmp(line, "mic")) { s->mic = atoi(value) == 1; return; }
   if (!strcmp(line, "corner")) { s->look.corner = (uint8_t)clamp(atoi(value), 0, FX_CORNERS - 1); return; }
   if (!strcmp(line, "size")) { s->look.size = (uint8_t)clamp(atoi(value), 0, FX_SIZES - 1); return; }
+  if (!strcmp(line, "device")) { read_device(s, value); return; }
   if (!strcmp(line, "color")) { clean_color(value, s->look.color); return; }
   if (!strcmp(line, "youtube.kids")) { s->yt_kids = atoi(value) == 1; return; }
   char *field = strchr(line, '.');
@@ -99,6 +115,13 @@ static size_t to_text(const settings *s, char out[MAX_TEXT]) {
   ADD("golive 1\nheight=%d\nyoutube.privacy=%d\nyoutube.kids=%d\noverlay=%d\nwebcam=%d\nmic=%d\n", s->height, s->yt_privacy, s->yt_kids,
       s->overlay, s->webcam, s->mic);
   ADD("corner=%d\nsize=%d\ncolor=%02x%02x%02x\n", s->look.corner, s->look.size, s->look.color[0], s->look.color[1], s->look.color[2]);
+  for (int i = 0; i < DEVICES; i++) {
+    const device *d = &s->devices[i];
+    if (d->kind != REMEMBERED) continue;
+    ADD("device=");
+    for (int k = 0; k < 32; k++) ADD("%02x", d->hash[k]);
+    ADD(" %lld\n", (long long)d->used);
+  }
   for (int p = 0; p < PLATFORM_COUNT; p++) {
     const char *name = platform_names[p];
     const account *a = &s->accounts[p];

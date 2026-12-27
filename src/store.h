@@ -26,6 +26,12 @@ typedef struct {
 /* The app each person registers with Twitch or Google, for account login. */
 typedef struct { char id[256], secret[128]; } app_ids;
 
+/* A device paired for remote control. Only a hash of its token is kept, which
+ * can't be used to get in. */
+#define DEVICES 4
+typedef enum { NO_DEVICE, PAIRED_NOW, REMEMBERED } device_kind; /* PAIRED_NOW is never saved */
+typedef struct { uint8_t hash[32]; int64_t used; /* Unix seconds */ device_kind kind; } device;
+
 typedef struct {
   account accounts[PLATFORM_COUNT];
   app_ids apps[PLATFORM_COUNT];      /* Kick has none */
@@ -33,6 +39,7 @@ typedef struct {
   int yt_privacy, yt_kids;
   int overlay, webcam, mic;          /* effects that are on */
   fx_look look;                      /* where the webcam is, and its frame's colour */
+  device devices[DEVICES];           /* oldest first, without gaps */
 } settings;
 
 extern const char *const platform_names[PLATFORM_COUNT];  /* "twitch", ... */

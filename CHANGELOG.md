@@ -1,5 +1,9 @@
 # Changes
 
+## 0.6
+
+- Devices paired for remote control can be remembered, so they reconnect after the PS5 or GoLive restarts.
+
 ## 0.5
 
 - Turning off the webcam or its frame, and quitting GoLive, now clears them from the screen. Before, they stayed until the PS5 was restarted.

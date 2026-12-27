@@ -12,6 +12,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <mbedtls/constant_time.h>
+#include <mbedtls/sha256.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdarg.h>
@@ -27,7 +28,9 @@
 #define REQUEST_MS 5000
 #define CODE_SECONDS 600
 #define REMOTE_CONNECTIONS 12
-#define DEVICES 4 /* paired at once; a new one replaces the oldest */
+#define DAY 86400
+#define FORGET_DAYS 90 /* without being used */
+#define COOKIE_DAYS 400 /* the longest a browser allows */
 #define PAIR_CODE 8
 #define PAIR_TRIES 5
 #define TOKEN 32
@@ -52,8 +55,8 @@ static struct {
   char url[256], user_code[32], code[33];
   int64_t code_ends;
   /* remote control: off unless a code is showing or a device is paired */
-  char pair_code[PAIR_CODE + 1], tokens[DEVICES][TOKEN + 1];
-  int pair_tries, paired;             /* devices paired since the last disconnect */
+  char pair_code[PAIR_CODE + 1];
+  int pair_tries, pairings;           /* pairings: how many since GoLive started */
   int64_t pair_ends;
 } W = {.lock = PTHREAD_MUTEX_INITIALIZER};
 
@@ -371,12 +374,63 @@ static void start_pairing(const request *q) {
   say(q, 200, "");
 }
 
+static int64_t today(void) {
+  int64_t now = time(NULL);
+#ifdef GOLIVE_TEST
+  if (getenv("GOLIVE_TEST_DAYS")) now += atoi(getenv("GOLIVE_TEST_DAYS")) * (int64_t)DAY;
+#endif
+  return now;
+}
+
+/* These five are called with the lock held. */
+static int device_count(void) {
+  int n = 0;
+  while (n < DEVICES && W.conf.devices[n].kind) n++;
+  return n;
+}
+static void drop_device(int i) {
+  device *d = W.conf.devices;
+  memmove(d + i, d + i + 1, (size_t)(DEVICES - 1 - i) * sizeof(*d));
+  memset(d + DEVICES - 1, 0, sizeof(*d));
+}
+static void forget_unused(void) {
+  int dropped = 0;
+  for (int i = device_count() - 1; i >= 0; i--)
+    if (W.conf.devices[i].kind == REMEMBERED && today() - W.conf.devices[i].used > FORGET_DAYS * (int64_t)DAY) { drop_device(i); dropped = 1; }
+  if (dropped) save();
+}
+static void add_device(const char *token, int remember) {
+  if (device_count() == DEVICES) drop_device(0);
+  device *d = &W.conf.devices[device_count()];
+  mbedtls_sha256((const unsigned char *)token, TOKEN, d->hash, 0);
+  d->used = today();
+  d->kind = remember ? REMEMBERED : PAIRED_NOW;
+  W.pairings++;
+  save(); /* also when it isn't remembered: it may have replaced one that was */
+}
+static int known_device(const char *token) {
+  unsigned char hash[32];
+  int found = -1;
+  mbedtls_sha256((const unsigned char *)token, TOKEN, hash, 0);
+  forget_unused();
+  for (int i = 0; i < DEVICES; i++)
+    if (W.conf.devices[i].kind && !mbedtls_ct_memcmp(W.conf.devices[i].hash, hash, sizeof(hash))) found = i;
+  if (found < 0) return 0;
+  device *d = &W.conf.devices[found];
+  if (d->kind == REMEMBERED && today() - d->used > DAY) { d->used = today(); save(); } /* once a day is enough */
+  return 1;
+}
+
 static void end_pairing(const request *q, int devices_too) {
+  int failed = 0;
   lock();
   *W.pair_code = 0;
-  if (devices_too) { memset(W.tokens, 0, sizeof(W.tokens)); W.paired = 0; }
+  if (devices_too) {
+    memset(W.conf.devices, 0, sizeof(W.conf.devices));
+    failed = save();
+  }
   unlock();
-  say(q, 200, "");
+  say(q, failed ? 500 : 200, failed ? "The devices are disconnected, but GoLive couldn't save that. They may return after a restart." : "");
 }
 
 static int is_paired(const request *q) {
@@ -387,7 +441,7 @@ static int is_paired(const request *q) {
     c += strspn(c, " ");
     if (strncmp(c, "golive=", 7) || strlen(c + 7) != TOKEN) continue;
     lock();
-    for (int i = 0; i < DEVICES; i++) found |= *W.tokens[i] && !mbedtls_ct_memcmp(W.tokens[i], c + 7, TOKEN);
+    found |= known_device(c + 7);
     unlock();
   }
   return found;
@@ -458,7 +512,7 @@ static void status_page(const request *q) {
   char address[INET_ADDRSTRLEN], url[64] = "";
   int show = q->console && pairing();
   if (show && !home_address(address, sizeof(address))) snprintf(url, sizeof(url), "http://%s:%d", address, W.port);
-  add(&t, "},\"remote\":{\"here\":%s,\"paired\":%d,\"code\":\"%s\",\"url\":\"%s\"}}", q->console ? "false" : "true", W.paired,
+  add(&t, "},\"remote\":{\"here\":%s,\"paired\":%d,\"pairings\":%d,\"code\":\"%s\",\"url\":\"%s\"}}", q->console ? "false" : "true", device_count(), W.pairings,
       show ? W.pair_code : "", url);
   unlock();
   reply(q, 200, "application/json", t.b, t.n);
@@ -668,8 +722,9 @@ static void phone_page(const request *q) {
 
 /* What an unpaired device gets: a place for the code, or why there is none. */
 static void pair_page(const request *q) {
-  char typed[64], code[PAIR_CODE + 1] = "", token[TOKEN + 1] = "", body[1024];
+  char typed[64], code[PAIR_CODE + 1] = "", token[TOKEN + 1] = "", keep[4], body[1536];
   int post = !strcmp(q->method, "POST"), n = 0;
+  int remember = !post || (!field(q, "remember", keep, sizeof(keep)) && !strcmp(keep, "1"));
   if (post && !field(q, "code", typed, sizeof(typed)))
     for (const char *c = typed; *c; c++)
       if (isalnum((unsigned char)*c)) { if (n < PAIR_CODE) code[n] = (char)tolower((unsigned char)*c); n++; }
@@ -677,16 +732,17 @@ static void pair_page(const request *q) {
   if (pairing() && post) {
     if (n == PAIR_CODE && !mbedtls_ct_memcmp(code, W.pair_code, PAIR_CODE)) {
       random_letters(token, TOKEN);
-      strcpy(W.tokens[W.paired++ % DEVICES], token);
+      add_device(token, remember);
       *W.pair_code = 0;
     } else if (++W.pair_tries >= PAIR_TRIES) *W.pair_code = 0;
   }
   int open = pairing();
   unlock();
   if (*token) {
-    char head[256];
-    int len = snprintf(head, sizeof(head), "HTTP/1.1 303 See Other\r\nLocation: /\r\nSet-Cookie: golive=%s; Path=/; HttpOnly; SameSite=Strict\r\n"
-                       "Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", token);
+    char head[320], age[32] = "";
+    if (remember) snprintf(age, sizeof(age), "; Max-Age=%d", COOKIE_DAYS * DAY);
+    int len = snprintf(head, sizeof(head), "HTTP/1.1 303 See Other\r\nLocation: /\r\nSet-Cookie: golive=%s; Path=/; HttpOnly; SameSite=Strict%s\r\n"
+                       "Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", token, age);
     send_all(q->fd, head, (size_t)len);
     return;
   }
@@ -700,8 +756,10 @@ static void pair_page(const request *q) {
            "<p>Only do this on a network you trust. The connection to the PS5 isn't encrypted.</p>"
            "%s<form method=\"post\" action=\"/pair\" autocomplete=\"off\">"
            "<label for=\"code\">Code shown on the PS5</label><input id=\"code\" name=\"code\" type=\"text\" required autofocus "
-           "autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\"><button>Connect</button></form>",
-           post ? "<p role=\"alert\">That code isn't right. Check it on the PS5 and try again.</p>" : "");
+           "autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\">"
+           "<label class=\"check\"><input name=\"remember\" type=\"checkbox\" value=\"1\"%s>Remember this device</label>"
+           "<p>Turn this off on a computer that other people use.</p><button>Connect</button></form>",
+           post ? "<p role=\"alert\">That code isn't right. Check it on the PS5 and try again.</p>" : "", remember ? " checked" : "");
   phone_html(q, post ? 400 : 200, "a device", body);
 }
 
@@ -817,6 +875,7 @@ int web_start(int port, const char *dir) {
   setsockopt(W.listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
   if (bind(W.listener, (struct sockaddr *)&a, sizeof(a)) || listen(W.listener, 16)) { close(W.listener); return -1; }
   store_load(dir, &W.conf);
+  forget_unused();
   if (effects_start()) LOG("effects are not available");
   apply_effects();
   if (thread_start(NULL, accept_thread, NULL)) { close(W.listener); return -1; }

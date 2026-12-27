@@ -1,4 +1,5 @@
 """The app page's server: who may use it, the phone key page, and what it keeps secret."""
+import hashlib
 import http.client
 import json
 import os
@@ -90,11 +91,11 @@ class Web(unittest.TestCase):
 
     # Remote control
 
-    def pair(self):
+    def pair(self, **form):
         """Pairs a device and returns its cookie."""
         self.post("/api/remote/start")
         code = self.status()["remote"]["code"]
-        self.assertEqual(self.ask("POST", "/pair", {"code": code}, host=lan_address(), X_GoLive="")[0], 303)
+        self.assertEqual(self.ask("POST", "/pair", dict(form, code=code), host=lan_address(), X_GoLive="")[0], 303)
         return self.last.getheader("Set-Cookie").split(";")[0]
 
     def test_remote_control_is_off_until_paired(self):
@@ -170,7 +171,7 @@ class Web(unittest.TestCase):
         cookie = self.pair()
         self.stop()
         self.start(GOLIVE_TEST_CODE_SECONDS="1")
-        self.assertEqual(self.ask("GET", "/api/status", host=lan, Cookie=cookie)[0], 403, "a restart forgets devices")
+        self.assertEqual(self.ask("GET", "/api/status", host=lan, Cookie=cookie)[0], 403, "a restart forgets devices that aren't remembered")
         self.post("/api/remote/start")
         code = self.status()["remote"]["code"]
         time.sleep(1.2)
@@ -179,6 +180,64 @@ class Web(unittest.TestCase):
     def test_only_the_newest_devices_stay_paired(self):
         cookies = [self.pair() for _ in range(5)]
         self.assertEqual([self.ask("GET", "/api/status", host=lan_address(), Cookie=c)[0] for c in cookies], [403] + [200] * 4)
+
+    def pairs(self, cookies):
+        return [self.ask("GET", "/api/status", host=lan_address(), Cookie=c)[0] == 200 for c in cookies]
+
+    def test_remembered_devices(self):
+        self.post("/api/remote/start")
+        page = self.ask("GET", "/", host=lan_address())[1]
+        self.assertRegex(page, r'name="remember"[^>]* checked>')
+        page = self.ask("POST", "/pair", {"code": "wrong"}, host=lan_address(), X_GoLive="")[1]
+        self.assertRegex(page, r'name="remember"[^>]*value="1">', "a mistyped code keeps the choice")
+        mine = self.pair(remember=1)
+        self.assertIn("Max-Age=34560000", self.last.getheader("Set-Cookie"))
+        guest = self.pair()
+        self.assertNotIn("Max-Age", self.last.getheader("Set-Cookie"))
+        self.assertEqual(self.pairs([mine, guest]), [True, True])
+        saved = saved_text(self.dir)
+        self.assertEqual(saved.count("device="), 1)
+        self.assertNotIn(mine[7:], saved, "only a hash is kept")
+        self.assertIn("device=" + hashlib.sha256(mine[7:].encode()).hexdigest(), saved)
+        for _ in range(2):
+            self.stop()
+            self.start()
+            self.assertEqual(self.pairs([mine, guest]), [True, False])
+            self.assertEqual(self.status()["remote"]["paired"], 1)
+        # The saved hash is no way in.
+        self.assertEqual(self.pairs(["golive=" + saved.split("device=")[1][:32]]), [False])
+        self.post("/api/remote/stop")
+        self.assertNotIn("device=", saved_text(self.dir))
+        self.stop()
+        self.start()
+        self.assertEqual(self.pairs([mine]), [False], "disconnecting lasts")
+
+    def test_disconnecting_when_it_cannot_be_saved(self):
+        cookie = self.pair(remember=1)
+        os.chmod(self.dir, 0o500)
+        try:
+            self.assertIn("couldn't save", self.post("/api/remote/stop", 500))
+            self.assertEqual(self.pairs([cookie]), [False], "off at once all the same")
+        finally:
+            os.chmod(self.dir, 0o700)
+
+    def test_remembered_devices_are_replaced_and_forgotten(self):
+        cookies = [self.pair(remember=1) for _ in range(5)]
+        self.assertEqual(self.pairs(cookies), [False] + [True] * 4)
+        self.pair()  # a guest takes the oldest one's place, for good
+        self.stop()
+        self.start()
+        self.assertEqual(self.pairs(cookies), [False, False] + [True] * 3)
+        self.stop()
+        self.start(GOLIVE_TEST_DAYS="80")
+        self.assertEqual(self.pairs(cookies[4:]), [True])  # used, so its 90 days start again
+        self.stop()
+        self.start(GOLIVE_TEST_DAYS="100")
+        self.assertEqual(self.pairs(cookies), [False] * 4 + [True])
+        self.assertEqual(saved_text(self.dir).count("device="), 1)
+        self.stop()
+        self.start(GOLIVE_TEST_DAYS="-20000")
+        self.assertEqual(self.pairs(cookies[4:]), [True], "a console with the wrong date keeps them")
 
     def raw(self, data, wait=0):
         with socket.create_connection(("127.0.0.1", self.port), timeout=10) as s:
