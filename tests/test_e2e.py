@@ -125,6 +125,27 @@ class EndToEnd(unittest.TestCase):
     def state(self):
         return json.loads(self.ask("GET", "/api/status"))["state"]
 
+    def test_effects_helper(self):
+        self.launch()
+        effects = lambda: json.loads(self.ask("GET", "/api/status"))["effects"]
+        time.sleep(1)
+        self.assertEqual(self.console.elves, [], "nothing extra runs while everything is off")
+        self.ask("POST", "/api/settings", webcam=1)
+        self.until(lambda: len(self.console.elves) == 1)
+        self.assertEqual(self.console.elves[0], (ROOT / "build/helper.elf").read_bytes())
+        self.assertEqual(effects()["webcam"], {"state": "waiting", "text": "Getting ready."})
+        helper = socket.create_connection(("127.0.0.1", 19492))
+        self.addCleanup(helper.close)
+        self.assertEqual(helper.recv(15, socket.MSG_WAITALL), struct.pack("<3I3B", 0x33584647, 1, 3, 0, 1, 0))
+        text = b"No webcam was found.".ljust(120, b"\0")
+        helper.sendall(struct.pack("<3I3B", 0x33584647, 2, 363, 0, 3, 0) + bytes(120) + text + bytes(120))
+        self.until(lambda: effects()["webcam"] == {"state": "problem", "text": "No webcam was found."})
+        self.ask("POST", "/api/settings", webcam=0, mic=1)
+        self.assertEqual(helper.recv(15, socket.MSG_WAITALL)[12:], bytes([0, 0, 1]))
+        self.assertEqual(effects()["webcam"], {"state": "off", "text": ""})
+        helper.close()
+        self.until(lambda: len(self.console.elves) == 2, 15)  # started again
+
     def test_stream_survives_a_capture_restart(self):
         port, out, connections = free_port(), f"{self.dir}/out.flv", []
         ffmpeg = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-listen", "1", "-i",

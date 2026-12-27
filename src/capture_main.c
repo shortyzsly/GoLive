@@ -10,6 +10,7 @@
 #include "layout.h"
 #include "link.h"
 #include "log.h"
+#include "mic.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -107,6 +108,7 @@ static int stream(int fd, uint8_t *raw, uint8_t *packed, int *pictures, int *mut
       heard = now_ms();
       *mute = 0;
       busy = 1;
+      mic_mix(pcm, AUDIO_FRAME_SAMPLES);
       r = audio_encoder_encode(encoder, pcm, pts, &p);
       if (r < 0) goto done;
       if (!r) continue;

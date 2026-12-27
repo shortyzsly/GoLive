@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Test driver: the real web server with a stand-in session and platforms. */
+#include "../src/effects.h"
 #include "../src/session.h"
 #include "../src/web.h"
 #include <stdio.h>
@@ -34,6 +35,15 @@ int login_poll(platform p, const app_ids *app, login *l, account *a) {
   return LOGIN_DONE;
 }
 int account_revoke(platform p, const app_ids *app, const account *a) { printf("revoke %s %s\n", platform_names[p], *a->refresh && *app->id ? "ok" : "empty"); fflush(stdout); return 0; }
+
+int effects_start(void) { return 0; }
+static uint8_t effects[FX_COUNT];
+void effects_want(const uint8_t on[FX_COUNT]) { memcpy(effects, on, FX_COUNT); printf("effects %d %d %d\n", on[FX_OVERLAY], on[FX_WEBCAM], on[FX_MIC]); fflush(stdout); }
+void effects_status(fx_report *out) {
+  memset(out, 0, sizeof(*out));
+  for (int i = 0; i < FX_COUNT; i++) if (effects[i]) out->state[i] = (uint8_t)(FX_WAITING + i); /* one of each */
+  if (effects[FX_MIC]) strcpy(out->text[FX_MIC], "It \"broke\"");
+}
 
 int main(int argc, char **argv) {
   (void)argc;

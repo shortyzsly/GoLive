@@ -48,6 +48,9 @@ static void read_line(settings *s, char *line) {
     s->yt_privacy = v == YT_PUBLIC || v == YT_PRIVATE ? v : YT_UNLISTED;
     return;
   }
+  if (!strcmp(line, "overlay")) { s->overlay = atoi(value) == 1; return; }
+  if (!strcmp(line, "webcam")) { s->webcam = atoi(value) == 1; return; }
+  if (!strcmp(line, "mic")) { s->mic = atoi(value) == 1; return; }
   if (!strcmp(line, "youtube.kids")) { s->yt_kids = atoi(value) == 1; return; }
   char *field = strchr(line, '.');
   if (!field) return;
@@ -82,7 +85,8 @@ static int from_text(settings *s, char *text) {
 static size_t to_text(const settings *s, char out[MAX_TEXT]) {
   size_t n = 0;
 #define ADD(...) n += (size_t)snprintf(out + n, MAX_TEXT - n, __VA_ARGS__) /* MAX_TEXT holds every field at its longest */
-  ADD("golive 1\nheight=%d\nyoutube.privacy=%d\nyoutube.kids=%d\n", s->height, s->yt_privacy, s->yt_kids);
+  ADD("golive 1\nheight=%d\nyoutube.privacy=%d\nyoutube.kids=%d\noverlay=%d\nwebcam=%d\nmic=%d\n", s->height, s->yt_privacy, s->yt_kids,
+      s->overlay, s->webcam, s->mic);
   for (int p = 0; p < PLATFORM_COUNT; p++) {
     const char *name = platform_names[p];
     const account *a = &s->accounts[p];

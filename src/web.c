@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "web.h"
 #include "app_page.h" /* web/, embedded by the build */
+#include "effects.h"
 #include "json.h"
 #include "key_page.h"
 #include "log.h"
@@ -408,6 +409,11 @@ static void add_string(text *t, const char *name, const char *value) {
   t->n = strlen(t->b);
 }
 
+/* With the lock held. */
+static void apply_effects(void) {
+  effects_want((const uint8_t[FX_COUNT]){[FX_OVERLAY] = W.conf.overlay != 0, [FX_WEBCAM] = W.conf.webcam != 0, [FX_MIC] = W.conf.mic != 0});
+}
+
 static void status_page(const request *q) {
   static const char *const states[] = {[IDLE] = "idle", [WAITING_GAME] = "waiting", [STARTING] = "starting", [LIVE] = "live", [CAPTURE_RESTART] = "capture",
                                        [RECONNECTING] = "reconnecting", [STOPPING] = "stopping", [FAILED] = "failed"};
@@ -421,6 +427,17 @@ static void status_page(const request *q) {
   add_string(&t, "message", now.message);
   lock();
   check_code_age();
+  static const char *const effects[] = {[FX_OVERLAY] = "overlay", [FX_WEBCAM] = "webcam", [FX_MIC] = "mic"};
+  static const char *const effect_states[] = {[FX_OFF] = "off", [FX_WAITING] = "waiting", [FX_WORKING] = "working", [FX_PROBLEM] = "problem"};
+  fx_report fx;
+  effects_status(&fx);
+  add(&t, ",\"effects\":{");
+  for (int i = 0; i < FX_COUNT; i++) {
+    add(&t, "%s\"%s\":{\"state\":\"%s\",", i ? "," : "", effects[i], effect_states[fx.state[i] <= FX_PROBLEM ? fx.state[i] : FX_PROBLEM]);
+    add_string(&t, "text", fx.text[i]);
+    add(&t, "}");
+  }
+  add(&t, "}");
   add(&t, ",\"height\":%d,\"privacy\":%d,\"kids\":%s,\"accounts\":{", W.conf.height, W.conf.yt_privacy, W.conf.yt_kids ? "true" : "false");
   for (int p = 0; p < PLATFORM_COUNT; p++) {
     const account *a = &W.conf.accounts[p];
@@ -480,6 +497,9 @@ static void change_settings(const request *q) {
     W.conf.yt_privacy = n == YT_PUBLIC || n == YT_PRIVATE ? n : YT_UNLISTED;
   }
   if (!field(q, "kids", v, sizeof(v))) W.conf.yt_kids = atoi(v) == 1;
+  if (!field(q, "overlay", v, sizeof(v))) W.conf.overlay = atoi(v) == 1;
+  if (!field(q, "webcam", v, sizeof(v))) W.conf.webcam = atoi(v) == 1;
+  if (!field(q, "mic", v, sizeof(v))) W.conf.mic = atoi(v) == 1;
   for (int p = 0; p < PLATFORM_COUNT; p++)
     if (!field(q, platform_names[p], v, sizeof(v))) {
       int n = atoi(v), max = platform_max_kbps[p];
@@ -487,6 +507,7 @@ static void change_settings(const request *q) {
     }
   int failed = save();
   if (failed) W.conf = old;
+  apply_effects();
   unlock();
   say(q, failed ? 500 : 200, failed ? "GoLive couldn't save the settings." : "");
 }
@@ -771,6 +792,8 @@ int web_start(int port, const char *dir) {
   setsockopt(W.listener, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
   if (bind(W.listener, (struct sockaddr *)&a, sizeof(a)) || listen(W.listener, 16)) { close(W.listener); return -1; }
   store_load(dir, &W.conf);
+  if (effects_start()) LOG("effects are not available");
+  apply_effects();
   if (thread_start(NULL, accept_thread, NULL)) { close(W.listener); return -1; }
   return 0;
 }

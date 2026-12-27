@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Go Live Webcam Test</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 20px 64px; background: #0e1218; color: #f3f5f9; font: 22px/1.35 system-ui, "Helvetica Neue", Arial, sans-serif; }
+  h1 { margin: 0 0 6px; font-size: 34px; }
+  h2 { margin: 0 0 8px; font-size: 24px; }
+  p { margin: 0 0 12px; color: #b6c0d0; }
+  main { display: flex; margin-top: 12px; }
+  #view { flex: none; width: 740px; height: 420px; margin-right: 36px; display: flex; align-items: center; justify-content: center;
+          background: #19202b; border: 10px solid #ffb547; }
+  #view img { width: 100%; height: 100%; object-fit: contain; }
+  #view p { margin: 0; padding: 0 60px; text-align: center; }
+  ul { margin: 0 0 14px; padding: 0; list-style: none; }
+  li { margin-bottom: 8px; }
+  li span { display: block; color: #b6c0d0; }
+  button { min-height: 56px; margin: 0 18px 18px 0; padding: 0 28px; font: inherit; font-weight: 600; color: #f3f5f9; background: transparent; border: 2px solid #68758c; border-radius: 10px; }
+  button:focus { outline: 5px solid #fff; outline-offset: 4px; }
+  #numbers { font-size: 18px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 1100px) { body { padding: 24px; } main { display: block; } #view { width: 100%; height: auto; min-height: 240px; margin: 0 0 24px; } }
+</style>
+</head>
+<body>
+<h1>Go Live Webcam Test</h1>
+<p id="message" role="status">Looking for a webcam…</p>
+<main>
+  <div id="view"><p id="none">No picture yet</p><img id="picture" alt="Live picture from the webcam" hidden></div>
+  <div>
+    <h2>Found on USB</h2>
+    <ul id="devices"></ul>
+    <p id="numbers"></p>
+    <button id="scan">Look again</button><button id="restart">Restart webcam</button><button id="finish">Finish</button>
+  </div>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id), post = what => fetch(what, { method: 'POST', headers: { 'X-GoLive': '1' } });
+let last = null, ended = false, quiet = 0;
+function line(name, about) {
+  const li = document.createElement('li'), span = document.createElement('span');
+  li.textContent = name; span.textContent = about; li.append(span);
+  return li;
+}
+function draw(s, rate) {
+  const live = s.pictures > 0;
+  quiet = s.running && !live ? quiet + 1 : 0;
+  $('message').textContent = live ? 'Your webcam works on this PS5.' : s.message + (quiet > 20 ? ' Please note the numbers on this page.' : '');
+  $('picture').hidden = !live; $('none').hidden = live;
+  $('devices').textContent = '';
+  s.devices.forEach(d => $('devices').append(line(d.name, [d.camera && 'Webcam', d.microphone && 'Microphone (USB audio class ' + d.microphone + ')'].filter(Boolean).join(', '))));
+  if (!s.devices.length) $('devices').append(line('Nothing yet', 'No webcam or microphone was found.'));
+  $('numbers').textContent = s.width ? s.width + ' × ' + s.height + ' ' + s.kind + ', ' + rate + ' pictures a second. Packets: ' + s.packets + ' good, ' + s.empty + ' empty, ' + s.errors + ' failed. ' + (s.bulk ? 'Bulk' : 'Isochronous') + ', last fault ' + s.failure + ', resets ' + s.resets + '.' : '';
+}
+async function status() {
+  try {
+    const s = await (await fetch('/status')).json(), at = Date.now();
+    draw(s, last && at > last.at && s.pictures >= last.n ? Math.round((s.pictures - last.n) * 1000 / (at - last.at)) : 0);
+    last = { at, n: s.pictures };
+  } catch (e) { if (!ended) $('message').textContent = 'The test isn’t running. Send the file again.'; }
+  if (!ended) setTimeout(status, 1000);
+}
+function next() { if (!ended) $('picture').src = '/picture?' + Date.now(); }
+$('picture').onload = () => setTimeout(next, 30);
+$('picture').onerror = () => setTimeout(next, 500);
+$('scan').onclick = async () => { $('message').textContent = 'Looking again…'; last = null; await post('/scan'); };
+$('restart').onclick = async () => { $('message').textContent = 'Restarting the webcam…'; last = null; await post('/restart'); };
+$('finish').onclick = async () => { ended = true; $('picture').hidden = true; $('none').hidden = false; await post('/finish'); $('message').textContent = 'Finished. The webcam is off, and you can close this page.'; };
+$('scan').focus();
+status(); next();
+</script>
+</body>
+</html>

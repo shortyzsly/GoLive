@@ -15,7 +15,7 @@ QR      := third_party/qrcodegen
 deps: build/sdk/.done build/mbed-host/.done build/mbed-ps5/.done $(CA)
 
 privacy:
-	@python3 tools/check_privacy.py src
+	@python3 tools/check_privacy.py src && python3 tools/check_privacy.py effects
 
 # Pinned downloads
 build/dl/sdk.zip:
@@ -43,7 +43,7 @@ all: golive.elf
 PS5_CFLAGS := -std=gnu11 -Wall -Wextra -Werror -O2 -pthread
 PS5_LINK   := -Wl,--script,$(SDK_DIR)/ldscripts/elf_x86_64.x
 CHECK_NEEDED = @python3 tools/check_needed.py $(dir $(LLVM_CONFIG))llvm-readelf $@
-CAPTURE_SRC := src/capture_main.c src/avcap.c src/audio.c src/flv.c src/link.c src/layout.c
+CAPTURE_SRC := src/capture_main.c src/avcap.c src/audio.c src/flv.c src/link.c src/layout.c src/mic.c
 build/capture.elf: $(CAPTURE_SRC) $(wildcard src/*.h) build/sdk/.done | privacy
 	$(PS5_CC) $(PS5_CFLAGS) -o $@ $(CAPTURE_SRC) $(PS5_LINK)
 	$(CHECK_NEEDED)
@@ -64,20 +64,20 @@ PAGES := build/gen/app_page.h build/gen/key_page.h
 TILE  := build/gen/param.h build/gen/icon.h
 
 MAIN_SRC := src/main.c src/install.c src/web.c src/session.c src/accounts.c src/rtmp.c src/https.c src/tls.c \
-            src/store.c src/vault.c src/json.c src/link.c $(QR)/qrcodegen.c
-MAIN_DEP := $(MAIN_SRC) $(wildcard src/*.h) build/gen/ca.h $(PAGES) $(TILE) build/gen/capture_elf.h
+            src/effects.c src/store.c src/vault.c src/json.c src/link.c $(QR)/qrcodegen.c
+MAIN_DEP := $(MAIN_SRC) $(wildcard src/*.h) build/gen/ca.h $(PAGES) $(TILE) build/gen/capture_elf.h build/gen/helper_elf.h effects/wire.h
 MAIN_INC := -Ibuild/gen -I$(QR) -I$(MBED)/include
 golive.elf: $(MAIN_DEP) build/mbed-ps5/.done | privacy
 	$(PS5_CC) $(PS5_CFLAGS) $(MAIN_INC) -o $@ $(MAIN_SRC) build/mbed-ps5/libmbed.a $(PS5_LINK)
 	$(CHECK_NEEDED)
 build/host/golive: $(MAIN_DEP) build/mbed-host/.done
 	@mkdir -p build/host
-	@$(HOST_CC) -DGOLIVE_TEST -DLINK_PORT=19472 $(MAIN_INC) -o $@ $(MAIN_SRC) build/mbed-host/libmbed.a
+	@$(HOST_CC) -DGOLIVE_TEST -DLINK_PORT=19472 -DFX_MAIN_PORT=19492 -DFX_RENDERER_PORT=19493 -DFX_MIC_PORT=19494 $(MAIN_INC) -o $@ $(MAIN_SRC) build/mbed-host/libmbed.a
 
 # Mac tests. Each writes to its own file, so `make -j6 test` is safe.
 HOST_CC := clang -std=gnu11 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined -pthread
-UNIT := layout link flv avcap audio capture_main store json rtmp session install
-test: privacy test-privacy $(UNIT:%=test-%) test-net test-accounts test-web test-e2e
+UNIT := mic layout link flv avcap audio capture_main store json rtmp session install
+test: privacy test-privacy $(UNIT:%=test-%) test-net test-accounts test-web test-e2e test-uvc test-effects
 test-capture: test-link test-flv test-avcap test-audio test-capture_main
 
 build/host/%: tests/test_%.c $(wildcard src/*.[ch])
@@ -85,6 +85,7 @@ build/host/%: tests/test_%.c $(wildcard src/*.[ch])
 	@$(HOST_CC) -o $@ $< $(SRC_$*) $(LIBS_$*)
 $(UNIT:%=test-%): test-%: build/host/%
 	@./$< > $<.log 2>&1 || { tail -20 $<.log; echo "FAILED: $*"; exit 1; }; tail -1 $<.log
+SRC_mic := src/mic.c
 SRC_layout := src/layout.c
 SRC_link := src/link.c
 SRC_flv := src/flv.c
@@ -94,7 +95,7 @@ SRC_json := src/json.c
 SRC_rtmp := src/rtmp.c
 SRC_session := src/link.c src/store.c $(VAULT)
 build/host/store build/host/session: build/mbed-host/.done
-SRC_capture_main := src/link.c src/flv.c
+SRC_capture_main := src/link.c src/flv.c src/mic.c
 SRC_install := src/install.c src/json.c -Ibuild/gen
 build/host/install: $(TILE)
 
@@ -124,6 +125,8 @@ test-privacy:
 
 deploy: golive.elf
 	python3 tools/deploy.py $(PS5_HOST) 9021 $<
+
+include effects/rules.mk
 
 clean:
 	rm -rf golive.elf build/gen build/host build/capture.elf

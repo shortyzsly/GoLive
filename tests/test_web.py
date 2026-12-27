@@ -34,7 +34,8 @@ class Web(unittest.TestCase):
         self.port = free_port()
         self.app = subprocess.Popen([str(CLI), str(self.port), self.dir], stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, env=dict(os.environ, **env))
-        self.assertEqual(self.app.stdout.readline(), "ready\n")
+        while (line := self.app.stdout.readline()) != "ready\n":
+            self.assertRegex(line, r"\Aeffects [01] [01] [01]\n\Z")
         self.addCleanup(self.stop)
 
     def stop(self):
@@ -251,6 +252,22 @@ class Web(unittest.TestCase):
         saved = saved_text(self.dir)
         self.assertNotIn(KEY, saved)
         self.assertIn("twitch.kbps=3000", saved)
+
+    def test_effects_switches(self):
+        effects = lambda: {k: v["state"] for k, v in self.status()["effects"].items()}
+        self.assertEqual(effects(), {"overlay": "off", "webcam": "off", "mic": "off"})
+        self.post("/api/settings", webcam=1)
+        self.assertEqual(effects(), {"overlay": "off", "webcam": "working", "mic": "off"})
+        self.post("/api/key", platform="twitch", key=KEY)
+        self.post("/api/live", platform="twitch")
+        self.post("/api/settings", overlay=1, mic=1)  # also while live
+        self.assertEqual(effects(), {"overlay": "waiting", "webcam": "working", "mic": "problem"})
+        self.assertEqual(self.status()["effects"]["mic"]["text"], 'It "broke"')
+        self.post("/api/settings", webcam=0)
+        self.post("/api/settings", height=720)
+        self.assertIn("effects 1 0 1", self.stop())
+        self.start()
+        self.assertEqual(effects(), {"overlay": "waiting", "webcam": "off", "mic": "problem"}, "kept after a restart")
 
     def test_saved_key_survives_a_restart(self):
         self.post("/api/key", platform="kick", key=KEY, url="rtmps://live.example")

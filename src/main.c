@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Start-up, notifications, and starting capture processes. */
-#include "capture_elf.h" /* build/capture.elf, embedded by the build */
+#include "capture_elf.h" /* build/capture.elf and build/helper.elf, embedded by the build */
+#include "effects.h"
+#include "helper_elf.h"
 #include "install.h"
 #include "log.h"
 #include "session.h"
@@ -101,8 +103,8 @@ static const char *place(const char *path) {
 static int port(const char *name, int usual) { const char *v = getenv(name); return v ? atoi(v) : usual; }
 #endif
 
-/* Hands the capture program to the ELF loader, which runs it as a new process. */
-static int launch_once(void) {
+/* Hands a program to the ELF loader, which runs it as a new process. */
+static int launch_once(const unsigned char *elf, size_t len) {
   struct sockaddr_in a = {.sin_family = AF_INET, .sin_port = htons((uint16_t)port("GOLIVE_TEST_LOADER", LOADER_PORT))};
   struct timeval limit = {.tv_sec = 5};
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -110,8 +112,8 @@ static int launch_once(void) {
   if (fd < 0) return -1;
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit));
   int bad = connect(fd, (struct sockaddr *)&a, sizeof(a));
-  for (size_t sent = 0; !bad && sent < capture_elf_len;) {
-    ssize_t n = write(fd, capture_elf + sent, capture_elf_len - sent);
+  for (size_t sent = 0; !bad && sent < len;) {
+    ssize_t n = write(fd, elf + sent, len - sent);
     if (n <= 0) bad = 1;
     else sent += (size_t)n;
   }
@@ -120,13 +122,15 @@ static int launch_once(void) {
   return bad ? -1 : 0;
 }
 
-int capture_launch(void) {
+static int launch(const unsigned char *elf, size_t len) {
   for (int i = 0; i < LOADER_TRIES; i++) {
     if (i) sleep(1);
-    if (!launch_once()) return 0;
+    if (!launch_once(elf, len)) return 0;
   }
   return -1;
 }
+int capture_launch(void) { return launch(capture_elf, capture_elf_len); }
+int helper_launch(void) { return launch(helper_elf, helper_elf_len); }
 
 /* The page is usually behind a game, so changes are shown as notifications. */
 static void announce(live_state before, const live_status *now) {

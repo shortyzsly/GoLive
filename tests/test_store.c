@@ -48,13 +48,14 @@ int main(void) {
 
   assert(store_load(dir, &s) == 1);
   assert(s.height == 1080 && s.yt_privacy == YT_UNLISTED && !s.yt_kids);
+  assert(!s.overlay && !s.webcam && !s.mic); /* nothing is on until someone turns it on */
   assert(s.accounts[TWITCH].kbps == 6000 && s.accounts[YOUTUBE].kbps == 8000 && s.accounts[KICK].kbps == 8000);
 
   strcpy(s.accounts[TWITCH].key, "live_a=b=c");
   strcpy(s.accounts[YOUTUBE].access, "token");
   strcpy(s.accounts[YOUTUBE].name, "Sam \xe2\x98\x83");
   s.accounts[YOUTUBE].expires = 1800000000;
-  s.height = 720; s.yt_privacy = YT_PRIVATE; s.yt_kids = 1;
+  s.height = 720; s.yt_privacy = YT_PRIVATE; s.yt_kids = 1; s.webcam = s.mic = 1;
   assert(!store_save(dir, &s) && !store_load(dir, &t));
   assert(!memcmp(&s, &t, sizeof(s)));
   assert(!stat(path, &st) && (st.st_mode & 0777) == 0600);

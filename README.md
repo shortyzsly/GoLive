@@ -2,7 +2,7 @@
 
 Stream PS5 gameplay to Twitch, YouTube or Kick without a PC or capture card. Send one `.elf` to a jailbroken PS5, open GoLive from the home screen, connect an account and go live.
 
-> **Early build.** It has started, added its tile and streamed gameplay on one PS5. Other firmware versions, switching games while live, long streams and account login haven't been confirmed on a console yet.
+> **Early build.** Streaming, remote control, the frames and reading a USB webcam have worked on one PS5. The live webcam over a game and the microphone in the stream are new in v0.3 and haven't been confirmed on a console yet. Neither have other firmware versions, games in 120 Hz, switching games while live, long streams and account login.
 
 ## You need
 
@@ -52,6 +52,18 @@ Stream keys work without this. To connect by scanning a QR code instead, registe
 
 While your Google app is in testing, logins end after 7 days and you connect again.
 
+## Webcam, overlay and microphone
+
+Next to **Remote control** are three switches: **Mic**, **Webcam** and **Overlay**. Green is on, red is off, and amber is on but needs attention, with the reason below. They work while you stream, and also from a paired device.
+
+- **Webcam:** a USB webcam plugged straight into the PS5, bottom left over your game. It needs to follow the USB Video Class, as most webcams do.
+- **Overlay:** a frame around the game, and one around the webcam.
+- **Mic:** the microphone chosen in the PS5's settings, including a USB mixer, added to the game's sound. It's only listened to while you stream.
+
+You see the webcam and frames on your own screen too, because GoLive streams a copy of it. They start a few seconds after a game opens.
+
+They're drawn by a small program loaded into the PS5's own interface. If that interface restarts, GoLive tries another way, then leaves it alone. Don't use another overlay, such as an FPS counter, at the same time. System software 14 and later isn't supported for these three.
+
 ## Control it from another device
 
 1. On the PS5, open GoLive and choose **Remote control**. It shows a web address and a code.
@@ -63,7 +75,7 @@ The connection isn't encrypted. Someone able to watch your network's traffic cou
 
 ## Good to know
 
-- One platform at a time, in 720p60 or 1080p60. No microphone, camera, overlays or chat.
+- One platform at a time, in 720p60 or 1080p60. No chat.
 - Highest bitrates: Twitch 6000 kbps, Kick 8000, YouTube 17000.
 - Starting or closing a game can stop the PS5's capture. GoLive restarts it, and viewers should see a pause of about 10 seconds.
 - If the internet drops while you are live, GoLive keeps trying for 5 minutes.
@@ -76,6 +88,7 @@ The connection isn't encrypted. Someone able to watch your network's traffic cou
 - It looks at the firmware version in memory, only to choose the capture settings. It doesn't save, log, show or send it.
 - It checks whether the open app is a game or one of the PS5's own apps, only to know when to start. It doesn't save, log, show or send which one.
 - It connects only to the platform you choose. There is no GoLive server, and no analytics.
+- The webcam is on only while its switch is on and a game is open, and the microphone only while you stream. Neither is recorded or saved.
 - Only the PS5 itself can use the app page, unless you pair another device with a code from the PS5's screen. Unpaired devices can open only a one-time key page. Saved keys and logins are never shown on any page.
 - Every connection to a platform is encrypted, and its certificate is checked.
 - The `.elf` holds no accounts, keys or app IDs. Everyone enters their own.
@@ -103,6 +116,9 @@ The first build downloads the PS5 SDK, mbedTLS and a certificate list, and check
 
 GPL-3.0-or-later; see `LICENSE`.
 
+- The program in the PS5's interface is adapted from [Common FPS for PS5](https://github.com/porhe911/Common-FPS-for-PS5) by porhe911, with changes from [SimpleFPS](https://github.com/khalifa007/SimpleFPS) by khalifa007 and [ps5-hud-dualsense-overlay](https://github.com/erickdavestech/ps5-hud-dualsense-overlay) by erickdavestech. Making pictures from memory follows [ps5-mono-overlay](https://github.com/xCENTx/ps5-mono-overlay) by xCENTx. `third_party/shsrv` is from [shsrv](https://github.com/ps5-payload-dev/shsrv) by John Törnblom. All GPL-3.0-or-later.
+- How to read the microphone comes from findings shared by Booskazed in [ps5-discord](https://github.com/abhi245y/ps5-discord) and by the [ps5upload](https://github.com/phantomptr/ps5upload) project.
+- [stb_image](https://github.com/nothings/stb) by Sean Barrett (public domain or MIT).
 - Capture, sound and H.264 packaging adapted from [ps5-web-stream](https://github.com/heydemoura/ps5-web-stream) by heydemoura (GPL-3.0).
 - Capture settings for each firmware from [PBS-Payload](https://github.com/seregonwar/PBS-Payload) by seregonwar (GPL-3.0).
 - Tile installation follows the [Homebrew Launcher](https://github.com/ps5-payload-dev/websrv), built with the [PS5 payload SDK](https://github.com/ps5-payload-dev/sdk), both by John Törnblom and contributors (GPL-3.0-or-later).

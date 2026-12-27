@@ -30,6 +30,7 @@ typedef struct {
   app_ids apps[PLATFORM_COUNT];      /* Kick has none */
   int height;                        /* 720 or 1080 */
   int yt_privacy, yt_kids;
+  int overlay, webcam, mic;          /* effects that are on */
 } settings;
 
 extern const char *const platform_names[PLATFORM_COUNT];  /* "twitch", ... */
